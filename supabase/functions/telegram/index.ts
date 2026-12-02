@@ -413,7 +413,7 @@ async function cmdStrategy(chatId) {
     "<b>5. S&amp;D zone (Supply &amp; Demand)</b>",
     "• Zone = candle base kecil, lepas tu harga lari kuat (≥ 1.3× ATR dalam 1–3 candle). Zone mesti belum ditembus (close).",
     "• Tak boleh lawan trend kuat (struktur HH/HL + EMA50).",
-    "• ⚡ <b>Scalping</b>: zone M15 yang kuat (lari ≥ 2× ATR) dan fresh → entry terus bila harga sentuh zone. SL 20–100 pips.",
+    "• ⚡ <b>Scalping</b>: DIHENTIKAN 2 Dis (entry terus tanpa pengesahan, rugi dalam backtest dan live). Scalping guna SNR sahaja.",
     "• 📈 <b>Intraday</b>: zone M15 + candle pengesahan M5 (engulfing, rejection atau CHoCH) + ruang ≥ 1.5R ke swing seterusnya. SL 30–200 pips.",
     "• ⭐ <b>Swing</b>: zone H1, trend H4. SL 60–600 pips.",
     "• Tanda bonus dalam signal: Sweep, CHoCH, BOS, Engulfing, Rejection, FVG, SNR.",
@@ -1198,6 +1198,9 @@ async function eightSetup(now = Date.now()) {
 // Backtest, 4 pips spread: Intraday 41 signals +4.7R and Scalping 28 signals -9.8R in 2 months, Swing 87 signals +2.3R in 19 clean months. On trial.
 // To go back to the earlier setups (intradaySetup, swingSetup, findSetup), set SND to false.
 const SND = true;
+// S&D Scalping (zone touch, no confirmation) is OFF (admin, 2 Dec 2026): backtest -23R in 3 months, live 30 Nov - 2 Dec 6 of 6 hit SL within minutes.
+// Scalping signals now come from SNR breakout + retest (and news). Set to true to bring it back.
+const SND_SCALP = false;
 const KX = {
   Scalping: { st: 60, zt: 15, ct: 5, min: 20, max: 100, life: 3, cool: 0.5, day: 5 }, // enters on the zone touch, see touchSetup
   Intraday: { st: 60, zt: 15, ct: 5, min: 30, max: 200, life: 24, cool: 1, day: 3 },
@@ -1497,6 +1500,7 @@ async function autoScan() {
     const upTo = m1[m1.length - 1].t, up15 = m15.length ? m15[m15.length - 1].t : 0;
     const ix = { m5: group(m1.filter((x) => !/^XAU/.test(sym) || goldOpen(x.t)), 5).filter((x) => x.t + 300000 <= upTo), m15: m15.filter((x) => x.t < up15), m30: group(m15.filter((x) => x.t < up15), 30).filter((x) => x.t + 1800000 <= up15), h1: d.h1 };
     for (const kind of ["Swing", "Intraday", "Scalping"]) {
+      if (snd && kind === "Scalping" && !SND_SCALP) continue; // S&D Scalping is off
       const mine = all.filter((s) => s.kind === kind && s.sym === sym && s.auto && !s.nine && !s.test && !s.setup);
       if (mine.filter((s) => s.status === "running").length >= AUTO[kind].open) continue;
       const lastEnd = Math.max(0, ...mine.map((s) => s.closedAt || s.time));
