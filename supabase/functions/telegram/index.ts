@@ -414,6 +414,12 @@ async function cmdStrategy(chatId) {
     "• Zone fresh yang harga lari sangat kuat (≥ 3× ATR + BOS). Harga datang balik perlahan (compression: candle kecil bertindih).",
     "• Limit di tepi zone, SL luar zone, TP 1R/2R/3R. Backtest 6 bulan: 15 trade, TP1 67%, +8R.",
     "",
+    "<b>4d. ➡️ Continuation M15</b> (baru · Jutsu verse)",
+    "• Trend HH + HL. High terakhir ditembus (close), harga retest dalam 3 candle, candle pengesahan → entry. SL bawah level/wick.",
+    "<b>4e. 🔄 QM Reversal M15</b> (baru · Jutsu verse)",
+    "• L → H → LL (sapu bawah L) → HH (tutup tembus H). Limit di paras L, SL bawah LL. TP 1R/2R/3R.",
+    "• Backtest 20 bulan: QM +24R (195 trade), Continuation +35.6R (203 trade).",
+    "",
     "<b>5. S&amp;D zone (Supply &amp; Demand)</b>",
     "• Zone = candle base kecil, lepas tu harga lari kuat (≥ 1.3× ATR dalam 1–3 candle). Zone mesti belum ditembus (close).",
     "• Tak boleh lawan trend kuat (struktur HH/HL + EMA50).",
@@ -462,7 +468,7 @@ async function cmdHistory(chatId, a) {
     const t = s.closedAt || s.time, day = myDay(t, { weekday: "long", day: "numeric", month: "short", year: "numeric" }), p = sigPips(s);
     if (day !== lastDay) rows.push(...(rows.length ? [""] : []), `🗓 <b>${day}</b>`);
     lastDay = day;
-    rows.push(`${isWin(s) ? "✅" : p < 0 ? "❌" : "➖"}${s.tps ? ` TP${s.tpHit || 0}` : ""} ${new Date(t + 8 * 3600000).toISOString().slice(11, 16)} ${s.dir > 0 ? "BUY" : "SELL"} ${esc(s.sym)} · ${esc(s.setup === "SNR" ? "SNR " + s.kind : s.setup === "BRK8" ? "8 AM Break" : s.setup === "KING" ? "Zone King" : s.nine ? "9:59 AM" : s.kind)} <b>${p > 0 ? "+" : ""}${p}</b> pips`);
+    rows.push(`${isWin(s) ? "✅" : p < 0 ? "❌" : "➖"}${s.tps ? ` TP${s.tpHit || 0}` : ""} ${new Date(t + 8 * 3600000).toISOString().slice(11, 16)} ${s.dir > 0 ? "BUY" : "SELL"} ${esc(s.sym)} · ${esc(s.setup === "SNR" ? "SNR " + s.kind : s.setup === "BRK8" ? "8 AM Break" : s.setup === "KING" ? "Zone King" : s.setup === "QM" ? "QM Reversal" : s.setup === "CONT" ? "Continuation" : s.nine ? "9:59 AM" : s.kind)} <b>${p > 0 ? "+" : ""}${p}</b> pips`);
   }
   return send(chatId, [
     "📊 <b>MEEGO AI · Signal history</b> (Malaysia time)",
@@ -1501,6 +1507,83 @@ async function kingScan(sym, G, all) {
   }
 }
 
+/* ---------- Jutsu verse "Art of SNR": Continuation + QM reversal (gold M15), admin-only trials ---------- */
+// CONT (continuation): trend HH + HL, the last swing high (low for SELL) is broken by a close, price comes back to it within 3 candles
+//   without closing back through, the last candle confirms -> market entry, SL beyond the level / retest wick (+0.25 ATR). Swings: 4 candles each side.
+// QM (reversal, Quasimodo): L, H, LL below L, HH closing above H (SELL mirrored) -> limit at the L level, SL beyond LL (+0.2 ATR). Swings: 3 each side.
+// TP 1R / 2R / 3R, stop 30-200 pips, limit cancelled after 12 h, trade closed after 24 h, one running per setup, 1 h between trades.
+// MT5 gold M15, 3 pips spread: 20 months (M15 fills) QM +24.0R (195), CONT +35.6R (203); last 6 months (M5 fills) QM +14.8R (59, TP1 59%), CONT +13.7R (66).
+const CQ = { tf: 15, life: 24, expire: 12, min: 30, max: 200, win: 20, near: 0.2, cool: 1, CONT: { piv: 4 }, QM: { piv: 3 } };
+const CQ_TP = [[1, 0, Infinity], [2, 0, Infinity], [3, 0, Infinity]];
+function cqAtr(c, i, n = 14) { let s = 0; for (let j = i - n + 1; j <= i; j++) s += c[j].h - c[j].l; return s / n; }
+function cqPivots(C, i, piv) {
+  const out = [];
+  for (let j = Math.max(piv, i - 120); j <= i - piv; j++) {
+    const w = C.slice(j - piv, j + piv + 1);
+    if (C[j].h === Math.max(...w.map((x) => x.h))) out.push({ i: j, v: C[j].h, hi: 1 });
+    if (C[j].l === Math.min(...w.map((x) => x.l))) out.push({ i: j, v: C[j].l, hi: 0 });
+  }
+  return out;
+}
+function contSetups(C) {
+  const i = C.length - 1, a = cqAtr(C, i), p = cqPivots(C, i, CQ.CONT.piv), H = p.filter((x) => x.hi), L = p.filter((x) => !x.hi), out = [];
+  for (const dir of [1, -1]) {
+    const S = dir > 0 ? H : L, O = dir > 0 ? L : H;
+    if (S.length < 2 || O.length < 2) continue;
+    const s = S.at(-1), o1 = O.at(-1), o0 = O.at(-2);
+    if (!((s.v - S.at(-2).v) * dir > 0 && (o1.v - o0.v) * dir > 0 && o1.i > s.i)) continue; // HH, then a HL after it
+    let b = -1; for (let j = o1.i + 1; j <= i; j++) if ((C[j].c - s.v) * dir > 0) { b = j; break; }
+    if (b < 0 || i - b > CQ.win || b === i) continue;
+    const after = C.slice(b + 1, i + 1);
+    if (after.some((x) => (x.c - s.v) * dir < -0.1 * a)) continue;
+    const r = after.findIndex((x) => ((dir > 0 ? x.l : x.h) - (s.v + dir * CQ.near * a)) * dir <= 0);
+    if (r < 0 || after.length - r > 3) continue;
+    const L0 = C[i]; if ((L0.c - L0.o) * dir <= 0 || (L0.c - s.v) * dir <= 0) continue;
+    const ext = dir > 0 ? Math.min(...after.slice(r).map((x) => x.l)) : Math.max(...after.slice(r).map((x) => x.h));
+    out.push({ dir, entry: null, sl: (dir > 0 ? Math.min(ext, s.v) : Math.max(ext, s.v)) - dir * 0.25 * a, key: "C" + C[s.i].t + dir, lvl: s.v });
+  }
+  return out;
+}
+function qmSetups(C) {
+  const i = C.length - 1, a = cqAtr(C, i), p = cqPivots(C, i, CQ.QM.piv).sort((x, y) => x.i - y.i), out = [];
+  const z = []; for (const q of p) { if (z.length && z.at(-1).hi === q.hi) { if ((q.v - z.at(-1).v) * (q.hi ? 1 : -1) > 0) z[z.length - 1] = q; } else z.push(q); }
+  if (z.length < 4) return out;
+  const [p1, p2, p3, p4] = z.slice(-4);
+  for (const dir of [1, -1]) {
+    if (dir > 0 ? !(p1.hi === 0 && p2.hi === 1 && p3.hi === 0 && p4.hi === 1) : !(p1.hi === 1 && p2.hi === 0 && p3.hi === 1 && p4.hi === 0)) continue;
+    if (!((p3.v - p1.v) * dir < 0 && (p4.v - p2.v) * dir > 0)) continue;
+    if (!C.slice(p3.i + 1, p4.i + 1).some((x) => (x.c - p2.v) * dir > 0)) continue; // closed through H
+    if (C.slice(p4.i + 1, i + 1).some((x) => ((dir > 0 ? x.l : x.h) - p1.v) * dir <= 0)) continue; // L not touched yet
+    if (i - p4.i > 40) continue;
+    out.push({ dir, entry: p1.v, sl: p3.v - dir * 0.2 * a, key: "Q" + C[p1.i].t + dir, lvl: p1.v, ll: p3.v, hh: p4.v });
+  }
+  return out;
+}
+async function cqScan(sym, G, all, setup) {
+  const mine = all.filter((s) => s.setup === setup && s.sym === sym && !s.test);
+  if (mine.some((s) => s.status === "running")) return;
+  if (Date.now() - Math.max(0, ...mine.map((s) => s.closedAt || s.time)) < CQ.cool * 3600000) return;
+  const C = G(CQ.tf); if (!C || C.length < 150) return;
+  const used = new Set(mine.map((s) => s.zkey)), d = digits(sym), p = pip(sym);
+  for (const q of setup === "QM" ? qmSetups(C) : contSetups(C)) {
+    if (used.has(q.key)) continue;
+    const s = { dir: q.dir, entry: q.entry ?? C[C.length - 1].c, sl: q.sl };
+    if (q.entry == null && !(await reprice(s, sym))) continue; // continuation: market entry at the live price
+    const rp = Math.abs(s.entry - s.sl) / p;
+    if ((s.sl - s.entry) * s.dir >= 0 || rp < CQ.min || rp > CQ.max) continue;
+    for (const f of ["entry", "sl"]) s[f] = Number(s[f].toFixed(d));
+    const lv = Number(q.lvl.toFixed(d)), cont = setup === "CONT";
+    await db.from("signals").insert({ id: crypto.randomUUID(), data: {
+      kind: "Intraday", sym, ...s, ...tpPlan(sym, s.dir, s.entry, s.sl, CQ_TP), zkey: q.key, level: lv,
+      ...(cont ? { order: "instant" } : { order: "limit", pending: true, expire: CQ.expire }), life: CQ.life, setup, trial: true, auto: true,
+      note: cont
+        ? `🤖 MEEGO AI · Continuation M15: trend ${s.dir > 0 ? "HH + HL" : "LL + LH"}, last swing ${s.dir > 0 ? "high" : "low"} ${lv} broken, retested and holding`
+        : `🤖 MEEGO AI · QM reversal M15: ${s.dir > 0 ? "L" : "H"} ${lv} → ${s.dir > 0 ? "LL" : "HH"} ${q.ll.toFixed(2)} → ${s.dir > 0 ? "HH" : "LL"} ${q.hh.toFixed(2)} broke structure · limit back at ${lv}`,
+      status: "running", time: Date.now(), closedAt: null } });
+    return;
+  }
+}
+
 /* ---------- Zone map for the EA: the current S&D zones and SNR levels (gold), saved every scan ---------- */
 // S&D: STRONG zones only (admin, 2 Dec 2026): the Zone King rules (kingZones: small base, move away >= 3x ATR, BOS, never touched since)
 // on M15, H1 and H4, the 3 nearest on each side of price per timeframe.
@@ -1591,6 +1674,7 @@ async function autoScan() {
     }
     if (snd) for (const kind of ["Swing", "Scalping", "Intraday"]) await snrScan(sym, sndG, all, kind).catch((e) => console.error("SNR breakout failed", kind, e));
     if (snd) await kingScan(sym, sndG, all).catch((e) => console.error("Zone King failed", e));
+    if (snd) for (const st of ["QM", "CONT"]) await cqScan(sym, sndG, all, st).catch((e) => console.error(st + " failed", e));
     if (snd) await mapSave(sym, sndG).catch((e) => console.error("zone map failed", e));
   }
 }
@@ -2339,7 +2423,7 @@ async function signalChart(s) {
   if (list.length < 20) return null;
   const word = s.dir > 0 ? "BUY" : "SELL", my = new Date(s.time + 8 * 3600000), zt = Number((String(s.zkey || "").match(/^Z(\d{13})/) || [])[1] || 0);
   const why = String(s.note || "").replace(/^🤖 MEEGO AI · /, "").replace(/^(Demand|Supply) zone \S+ [\d.]+ - [\d.]+ · /, "");
-  const label = s.test ? "EA TEST" : s.setup === "SNR" ? "SNR " + s.kind.toUpperCase() : s.setup === "BRK8" ? "8 AM BREAK" : s.setup === "KING" ? "ZONE KING" : s.nine ? "9:59 AM SETUP" : s.news === "pre" ? "NEWS" : s.news === "recovery" ? "RECOVERY" : s.kind.toUpperCase();
+  const label = s.test ? "EA TEST" : s.setup === "SNR" ? "SNR " + s.kind.toUpperCase() : s.setup === "BRK8" ? "8 AM BREAK" : s.setup === "KING" ? "ZONE KING" : s.setup === "QM" ? "QM REVERSAL" : s.setup === "CONT" ? "CONTINUATION" : s.nine ? "9:59 AM SETUP" : s.news === "pre" ? "NEWS" : s.news === "recovery" ? "RECOVERY" : s.kind.toUpperCase();
   const opts = {
     candles: list, dir: s.dir, entry: s.entry, sl: s.sl0 ?? s.sl, tps: s.tps || [s.tp], zone: Array.isArray(s.zone) && s.setup !== "SNR" ? s.zone : null, zoneFrom: zt, tf: min, digits: digits(s.sym),
     snr: s.setup === "SNR" && Array.isArray(s.zone) ? { key: s.level ?? (s.zone[0] + s.zone[1]) / 2, levels: s.levels || [], zone: s.zone, bt: s.bt, rt: s.rt, from: s.lvFrom } : null,
@@ -2459,7 +2543,7 @@ async function onDbEvent(ev) {
     const chats = await audience(s.kind, !!s.trial);
     if (ev.op === "INSERT" && s.status === "running") {
       const sig = { id: ev.record.id, ...s };
-      const title = s.kind === "SOP" ? `🧪 PR SOP ${s.wait ? "· WAIT (EA waits)" : "· ENTRY NOW"}` : s.test ? "🧪 EA TEST (not a real setup)" : s.setup === "SNR" ? `🧪 SNR BREAKOUT ${s.kind.toUpperCase()} TEST (admin only)` : s.nine && s.trial ? "🧪 9:59 AM SETUP TEST (admin only)" : s.setup === "BRK8" ? "🧪 8 AM BREAK + RETEST TEST (admin only)" : s.setup === "KING" ? "🧪 ZONE KING TEST (admin only)" : s.trial ? `🧪 ${s.kind.toUpperCase()} TEST (admin only)` : s.nine ? "🕘 9:59 AM SETUP" : s.news === "pre" ? "📰 NEWS SIGNAL" : s.news === "recovery" ? "🔁 RECOVERY SETUP (after news spike)" : kindOf(s.kind).fresh;
+      const title = s.kind === "SOP" ? `🧪 PR SOP ${s.wait ? "· WAIT (EA waits)" : "· ENTRY NOW"}` : s.test ? "🧪 EA TEST (not a real setup)" : s.setup === "SNR" ? `🧪 SNR BREAKOUT ${s.kind.toUpperCase()} TEST (admin only)` : s.nine && s.trial ? "🧪 9:59 AM SETUP TEST (admin only)" : s.setup === "BRK8" ? "🧪 8 AM BREAK + RETEST TEST (admin only)" : s.setup === "KING" ? "🧪 ZONE KING TEST (admin only)" : s.setup === "QM" ? "🧪 QM REVERSAL TEST (admin only)" : s.setup === "CONT" ? "🧪 CONTINUATION TEST (admin only)" : s.trial ? `🧪 ${s.kind.toUpperCase()} TEST (admin only)` : s.nine ? "🕘 9:59 AM SETUP" : s.news === "pre" ? "📰 NEWS SIGNAL" : s.news === "recovery" ? "🔁 RECOVERY SETUP (after news spike)" : kindOf(s.kind).fresh;
       for (const c of chats) { await sendLive(c, sig, title); await new Promise((r) => setTimeout(r, 60)); }
       await sendChart(chats, sig).catch((e) => console.error("signal chart failed", e));
       return;
