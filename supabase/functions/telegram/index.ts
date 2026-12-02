@@ -417,8 +417,8 @@ async function cmdStrategy(chatId) {
     "<b>4d. ➡️ Continuation M15</b> (baru · Jutsu verse)",
     "• Trend HH + HL. High terakhir ditembus (close), harga retest dalam 3 candle, candle pengesahan → entry. SL bawah level/wick.",
     "<b>4e. 🔄 QM Reversal M15</b> (baru · Jutsu verse)",
-    "• L → H → LL (sapu bawah L) → HH (tutup tembus H). Limit di paras L, SL bawah LL. TP 1R/2R/3R.",
-    "• Backtest 20 bulan: QM +24R (195 trade), Continuation +35.6R (203 trade).",
+    "• L → H → LL (sapu bawah L) → HH (tutup tembus H). Harga balik ke paras L, candle pengesahan → entry. SL bawah wick retest. TP 1R/2R/3R.",
+    "• Backtest 20 bulan: QM +9.7R (130 trade), Continuation +35.6R (203 trade).",
     "",
     "<b>5. S&amp;D zone (Supply &amp; Demand)</b>",
     "• Zone = candle base kecil, lepas tu harga lari kuat (≥ 1.3× ATR dalam 1–3 candle). Zone mesti belum ditembus (close).",
@@ -1510,7 +1510,9 @@ async function kingScan(sym, G, all) {
 /* ---------- Jutsu verse "Art of SNR": Continuation + QM reversal (gold M15), admin-only trials ---------- */
 // CONT (continuation): trend HH + HL, the last swing high (low for SELL) is broken by a close, price comes back to it within 3 candles
 //   without closing back through, the last candle confirms -> market entry, SL beyond the level / retest wick (+0.25 ATR). Swings: 4 candles each side.
-// QM (reversal, Quasimodo): L, H, LL below L, HH closing above H (SELL mirrored) -> limit at the L level, SL beyond LL (+0.2 ATR). Swings: 3 each side.
+// QM (reversal, Quasimodo): L, H, LL below L, HH closing above H (SELL mirrored); price comes back into the L level (last 3 candles),
+//   no close beyond LL, the last candle confirms (admin: "tunggu confirmation baru entry") -> market entry, SL beyond the retest wick (+0.25 ATR). Swings: 3.
+//   Confirmation version, MT5 gold M15: 6 months 41 trades TP1 51% +6.3R; 20 months 130 trades +9.7R (the limit-at-L version made more: +14.8R / +24R).
 // TP 1R / 2R / 3R, stop 30-200 pips, limit cancelled after 12 h, trade closed after 24 h, one running per setup, 1 h between trades.
 // MT5 gold M15, 3 pips spread: 20 months (M15 fills) QM +24.0R (195), CONT +35.6R (203); last 6 months (M5 fills) QM +14.8R (59, TP1 59%), CONT +13.7R (66).
 const CQ = { tf: 15, life: 24, expire: 12, min: 30, max: 200, win: 20, near: 0.2, cool: 1, CONT: { piv: 4 }, QM: { piv: 3 } };
@@ -1553,9 +1555,13 @@ function qmSetups(C) {
     if (dir > 0 ? !(p1.hi === 0 && p2.hi === 1 && p3.hi === 0 && p4.hi === 1) : !(p1.hi === 1 && p2.hi === 0 && p3.hi === 1 && p4.hi === 0)) continue;
     if (!((p3.v - p1.v) * dir < 0 && (p4.v - p2.v) * dir > 0)) continue;
     if (!C.slice(p3.i + 1, p4.i + 1).some((x) => (x.c - p2.v) * dir > 0)) continue; // closed through H
-    if (C.slice(p4.i + 1, i + 1).some((x) => ((dir > 0 ? x.l : x.h) - p1.v) * dir <= 0)) continue; // L not touched yet
-    if (i - p4.i > 40) continue;
-    out.push({ dir, entry: p1.v, sl: p3.v - dir * 0.2 * a, key: "Q" + C[p1.i].t + dir, lvl: p1.v, ll: p3.v, hh: p4.v });
+    const lvl = p1.v, since = C.slice(p4.i + 1, i + 1);
+    const rt = since.findIndex((x) => ((dir > 0 ? x.l : x.h) - (lvl + dir * CQ.near * a)) * dir <= 0); // price came into L
+    if (rt < 0 || since.length - rt > 3 || i - p4.i > 43) continue;
+    if (since.some((x) => (x.c - p3.v) * dir < 0)) continue; // closed beyond LL: failed
+    const L0 = C[i]; if ((L0.c - L0.o) * dir <= 0 || (L0.c - lvl) * dir <= 0) continue; // confirmation candle
+    const ext = dir > 0 ? Math.min(...since.slice(rt).map((x) => x.l)) : Math.max(...since.slice(rt).map((x) => x.h));
+    out.push({ dir, entry: null, sl: (dir > 0 ? Math.min(ext, lvl) : Math.max(ext, lvl)) - dir * 0.25 * a, key: "Q" + C[p1.i].t + dir, lvl, ll: p3.v, hh: p4.v });
   }
   return out;
 }
@@ -1572,13 +1578,13 @@ async function cqScan(sym, G, all, setup) {
     const rp = Math.abs(s.entry - s.sl) / p;
     if ((s.sl - s.entry) * s.dir >= 0 || rp < CQ.min || rp > CQ.max) continue;
     for (const f of ["entry", "sl"]) s[f] = Number(s[f].toFixed(d));
-    const lv = Number(q.lvl.toFixed(d)), cont = setup === "CONT";
+    const lv = Number(q.lvl.toFixed(d)), cont = setup === "CONT"; // both enter at market after the confirmation candle
     await db.from("signals").insert({ id: crypto.randomUUID(), data: {
       kind: "Intraday", sym, ...s, ...tpPlan(sym, s.dir, s.entry, s.sl, CQ_TP), zkey: q.key, level: lv,
-      ...(cont ? { order: "instant" } : { order: "limit", pending: true, expire: CQ.expire }), life: CQ.life, setup, trial: true, auto: true,
+      order: "instant", life: CQ.life, setup, trial: true, auto: true,
       note: cont
         ? `🤖 MEEGO AI · Continuation M15: trend ${s.dir > 0 ? "HH + HL" : "LL + LH"}, last swing ${s.dir > 0 ? "high" : "low"} ${lv} broken, retested and holding`
-        : `🤖 MEEGO AI · QM reversal M15: ${s.dir > 0 ? "L" : "H"} ${lv} → ${s.dir > 0 ? "LL" : "HH"} ${q.ll.toFixed(2)} → ${s.dir > 0 ? "HH" : "LL"} ${q.hh.toFixed(2)} broke structure · limit back at ${lv}`,
+        : `🤖 MEEGO AI · QM reversal M15: ${s.dir > 0 ? "L" : "H"} ${lv} → ${s.dir > 0 ? "LL" : "HH"} ${q.ll.toFixed(2)} → ${s.dir > 0 ? "HH" : "LL"} ${q.hh.toFixed(2)} broke structure · price back at ${lv} and confirmed`,
       status: "running", time: Date.now(), closedAt: null } });
     return;
   }
