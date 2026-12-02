@@ -410,6 +410,10 @@ async function cmdStrategy(chatId) {
     "• Limit order di level tu tunggu harga datang balik (retest). TP 100 pips, SL 60 pips. Batal kalau tak kena sebelum 10 pagi.",
     "• Backtest 17 bulan: 60 trade, menang 43%, +560 pips (6 bulan: +960 pips). Entry terus masa break: rugi.",
     "",
+    "<b>4c. 👑 Zone King M30</b> (baru, 2 Dis · video CMS)",
+    "• Zone fresh yang harga lari sangat kuat (≥ 3× ATR + BOS). Harga datang balik perlahan (compression: candle kecil bertindih).",
+    "• Limit di tepi zone, SL luar zone, TP 1R/2R/3R. Backtest 6 bulan: 15 trade, TP1 67%, +8R.",
+    "",
     "<b>5. S&amp;D zone (Supply &amp; Demand)</b>",
     "• Zone = candle base kecil, lepas tu harga lari kuat (≥ 1.3× ATR dalam 1–3 candle). Zone mesti belum ditembus (close).",
     "• Tak boleh lawan trend kuat (struktur HH/HL + EMA50).",
@@ -458,7 +462,7 @@ async function cmdHistory(chatId, a) {
     const t = s.closedAt || s.time, day = myDay(t, { weekday: "long", day: "numeric", month: "short", year: "numeric" }), p = sigPips(s);
     if (day !== lastDay) rows.push(...(rows.length ? [""] : []), `🗓 <b>${day}</b>`);
     lastDay = day;
-    rows.push(`${isWin(s) ? "✅" : p < 0 ? "❌" : "➖"}${s.tps ? ` TP${s.tpHit || 0}` : ""} ${new Date(t + 8 * 3600000).toISOString().slice(11, 16)} ${s.dir > 0 ? "BUY" : "SELL"} ${esc(s.sym)} · ${esc(s.setup === "SNR" ? "SNR " + s.kind : s.setup === "BRK8" ? "8 AM Break" : s.nine ? "9:59 AM" : s.kind)} <b>${p > 0 ? "+" : ""}${p}</b> pips`);
+    rows.push(`${isWin(s) ? "✅" : p < 0 ? "❌" : "➖"}${s.tps ? ` TP${s.tpHit || 0}` : ""} ${new Date(t + 8 * 3600000).toISOString().slice(11, 16)} ${s.dir > 0 ? "BUY" : "SELL"} ${esc(s.sym)} · ${esc(s.setup === "SNR" ? "SNR " + s.kind : s.setup === "BRK8" ? "8 AM Break" : s.setup === "KING" ? "Zone King" : s.nine ? "9:59 AM" : s.kind)} <b>${p > 0 ? "+" : ""}${p}</b> pips`);
   }
   return send(chatId, [
     "📊 <b>MEEGO AI · Signal history</b> (Malaysia time)",
@@ -1289,6 +1293,7 @@ function sndCandles(sym, m1, m15, h1) {
   const H1 = join(h1, 60), by = { 5: done(group(g, 5), 5).filter((x) => x.t >= first).slice(-400), 15: join(m15, 15), 60: H1, 240: done(group(done(h1.slice(0, -1), 60).concat(H1.filter((x) => !h1.slice(0, -1).some((y) => y.t === x.t))), 240), 240).slice(-400) };
   // M12 from the M1 candles; D1 from the H1 candles, days starting 22:00 UTC (the gold session)
   by[12] = done(group(g, 12), 12).filter((x) => x.t >= first).slice(-400);
+  by[30] = done(group(by[15], 30), 30); // Zone King zones (M30 from the M15 candles)
   const hAll = done(h1.slice(0, -1), 60).concat(H1.filter((x) => !h1.slice(0, -1).some((y) => y.t === x.t))), sh = 2 * 3600000;
   by[1440] = group(hAll.map((x) => ({ ...x, t: x.t + sh })), 1440).map((x) => ({ ...x, t: x.t - sh })).slice(0, -1); // the running day is not finished
   return (min) => by[min];
@@ -1440,6 +1445,62 @@ async function snrScan(sym, G, all, kind) {
   Object.assign(s, tpPlan(sym, s.dir, s.entry, s.sl, kind === "Swing" ? SWING_TP : kind === "Intraday" ? INTRADAY_TP : TP_PLAN));
   await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, ...s, status: "running", auto: true, trial: true, time: Date.now(), closedAt: null } });
 }
+/* ---------- Zone King + compression (gold M30), admin-only trial ---------- */
+// From the CMS / Mansor Sapari video "Rahsia Sharp Entry dalam Zone King" (2 Dec 2026):
+// King zone = a small base candle, then an explosive move away (>= 3x ATR in 1-3 candles) that breaks the last swing (BOS), never touched since.
+// Compression = price comes back slowly: the last 8 M30 candles small (body <= 1.2 ATR), overlapping, drifting >= 0.7 ATR toward the zone.
+// Entry = limit at the zone edge, SL beyond the zone (+0.2 ATR), TP 1R / 2R / 3R, limit cancelled after 12 h, trade closed after 24 h.
+// MT5 gold, 3 pips spread, M5 fills: 6 months 15 trades, TP1 67%, +8.0R (+1025 pips), both halves positive. M15 / H1 zones lost.
+const KING = { tf: 30, imp: 3, cpn: 8, bmax: 1.2, ov: 0.6, drift: 0.7, near: 0.3, buf: 0.2, min: 30, max: 200, look: 150, expire: 12, life: 24, cool: 1 };
+const KING_TP = [[1, 0, Infinity], [2, 0, Infinity], [3, 0, Infinity]];
+function kAtr(c, i, n = 14) { let s = 0; for (let j = i - n + 1; j <= i; j++) s += c[j].h - c[j].l; return s / n; }
+function kingZones(Z) {
+  const i = Z.length - 1, out = [];
+  for (let b = i - 3; b >= Math.max(30, i - KING.look); b--) {
+    const a = kAtr(Z, b), base = Z[b];
+    if (Math.abs(base.c - base.o) > 0.6 * a) continue;
+    for (const dir of [1, -1]) { // +1 demand (BUY), -1 supply (SELL)
+      let k = -1;
+      for (let j = b + 1; j <= Math.min(i, b + 3); j++) if ((Z[j].c - base.c) * dir >= KING.imp * a) { k = j; break; }
+      if (k < 0) continue;
+      const pre = Z.slice(Math.max(0, b - 30), b), sw = dir > 0 ? Math.max(...pre.map((x) => x.h)) : Math.min(...pre.map((x) => x.l));
+      if (!Z.slice(b + 1, Math.min(i + 1, b + 8)).some((x) => (x.c - sw) * dir > 0)) continue; // the move broke structure
+      const lo = base.l, hi = base.h;
+      if (Z.slice(k + 1).some((x) => (dir > 0 ? x.l <= hi : x.h >= lo))) continue; // fresh
+      out.push({ dir, lo, hi, t: base.t, a });
+    }
+  }
+  return out;
+}
+function kingCompression(Z, dir) {
+  const i = Z.length - 1, c = Z.slice(i - KING.cpn + 1), a = kAtr(Z, i);
+  if (c.some((x) => Math.abs(x.c - x.o) > KING.bmax * a)) return false;
+  let ov = 0; for (let j = 1; j < c.length; j++) { const o = Math.min(c[j].h, c[j - 1].h) - Math.max(c[j].l, c[j - 1].l); if (o > 0.3 * (c[j].h - c[j].l)) ov++; }
+  if (ov < KING.ov * (c.length - 1)) return false;
+  return (c.at(-1).c - c[0].o) * -dir >= KING.drift * a; // drifting toward the zone
+}
+async function kingScan(sym, G, all) {
+  const mine = all.filter((s) => s.setup === "KING" && s.sym === sym && !s.test);
+  if (mine.some((s) => s.status === "running")) return;
+  if (Date.now() - Math.max(0, ...mine.map((s) => s.closedAt || s.time)) < KING.cool * 3600000) return;
+  const Z = G(KING.tf); if (!Z || Z.length < KING.look + 40) return;
+  const price = await livePrice(sym).catch(() => null); if (price === null) return;
+  const used = new Set(mine.map((s) => s.zkey)), d = digits(sym), p = pip(sym);
+  for (const z of kingZones(Z)) {
+    const key = "K" + z.t + z.dir; if (used.has(key)) continue;
+    const edge = z.dir > 0 ? z.hi : z.lo, dist = (price - edge) * z.dir;
+    if (dist < 0 || dist > KING.near * z.a || !kingCompression(Z, z.dir)) continue;
+    const entry = Number(edge.toFixed(d)), sl = Number(((z.dir > 0 ? z.lo : z.hi) - z.dir * KING.buf * z.a).toFixed(d)), rp = Math.abs(entry - sl) / p;
+    if (rp < KING.min || rp > KING.max) continue;
+    await db.from("signals").insert({ id: crypto.randomUUID(), data: {
+      kind: "Intraday", sym, dir: z.dir, entry, sl, ...tpPlan(sym, z.dir, entry, sl, KING_TP), zone: [Number(z.lo.toFixed(d)), Number(z.hi.toFixed(d))], zkey: key,
+      order: "limit", pending: true, expire: KING.expire, life: KING.life, setup: "KING", trial: true, auto: true,
+      note: `🤖 MEEGO AI · Zone King M30 ${z.dir > 0 ? "demand" : "supply"} ${z.lo.toFixed(2)} - ${z.hi.toFixed(2)} (move away ${KING.imp}x ATR + BOS, fresh) · price compressing into it · limit at the zone edge`,
+      status: "running", time: Date.now(), closedAt: null } });
+    return;
+  }
+}
+
 /* ---------- Zone map for the EA: the current S&D zones and SNR levels (gold), saved every scan ---------- */
 // S&D: fresh unbroken zones (the bot's own rules, smZones) on M15, H1 and H4, the 3 nearest on each side of price per timeframe.
 // SNR: levels with 2+ touches (snrLevels) on M15, H1, H4 and D1, the 3 nearest above and below price per timeframe.
@@ -1528,6 +1589,7 @@ async function autoScan() {
       await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, ...s, status: "running", auto: true, ...(TRIAL.includes(kind) ? { trial: true } : {}), time: Date.now(), closedAt: null } });
     }
     if (snd) for (const kind of ["Swing", "Scalping", "Intraday"]) await snrScan(sym, sndG, all, kind).catch((e) => console.error("SNR breakout failed", kind, e));
+    if (snd) await kingScan(sym, sndG, all).catch((e) => console.error("Zone King failed", e));
     if (snd) await mapSave(sym, sndG).catch((e) => console.error("zone map failed", e));
   }
 }
@@ -2276,7 +2338,7 @@ async function signalChart(s) {
   if (list.length < 20) return null;
   const word = s.dir > 0 ? "BUY" : "SELL", my = new Date(s.time + 8 * 3600000), zt = Number((String(s.zkey || "").match(/^Z(\d{13})/) || [])[1] || 0);
   const why = String(s.note || "").replace(/^🤖 MEEGO AI · /, "").replace(/^(Demand|Supply) zone \S+ [\d.]+ - [\d.]+ · /, "");
-  const label = s.test ? "EA TEST" : s.setup === "SNR" ? "SNR " + s.kind.toUpperCase() : s.setup === "BRK8" ? "8 AM BREAK" : s.nine ? "9:59 AM SETUP" : s.news === "pre" ? "NEWS" : s.news === "recovery" ? "RECOVERY" : s.kind.toUpperCase();
+  const label = s.test ? "EA TEST" : s.setup === "SNR" ? "SNR " + s.kind.toUpperCase() : s.setup === "BRK8" ? "8 AM BREAK" : s.setup === "KING" ? "ZONE KING" : s.nine ? "9:59 AM SETUP" : s.news === "pre" ? "NEWS" : s.news === "recovery" ? "RECOVERY" : s.kind.toUpperCase();
   const opts = {
     candles: list, dir: s.dir, entry: s.entry, sl: s.sl0 ?? s.sl, tps: s.tps || [s.tp], zone: Array.isArray(s.zone) && s.setup !== "SNR" ? s.zone : null, zoneFrom: zt, tf: min, digits: digits(s.sym),
     snr: s.setup === "SNR" && Array.isArray(s.zone) ? { key: s.level ?? (s.zone[0] + s.zone[1]) / 2, levels: s.levels || [], zone: s.zone, bt: s.bt, rt: s.rt, from: s.lvFrom } : null,
@@ -2396,7 +2458,7 @@ async function onDbEvent(ev) {
     const chats = await audience(s.kind, !!s.trial);
     if (ev.op === "INSERT" && s.status === "running") {
       const sig = { id: ev.record.id, ...s };
-      const title = s.kind === "SOP" ? `🧪 PR SOP ${s.wait ? "· WAIT (EA waits)" : "· ENTRY NOW"}` : s.test ? "🧪 EA TEST (not a real setup)" : s.setup === "SNR" ? `🧪 SNR BREAKOUT ${s.kind.toUpperCase()} TEST (admin only)` : s.nine && s.trial ? "🧪 9:59 AM SETUP TEST (admin only)" : s.setup === "BRK8" ? "🧪 8 AM BREAK + RETEST TEST (admin only)" : s.trial ? `🧪 ${s.kind.toUpperCase()} TEST (admin only)` : s.nine ? "🕘 9:59 AM SETUP" : s.news === "pre" ? "📰 NEWS SIGNAL" : s.news === "recovery" ? "🔁 RECOVERY SETUP (after news spike)" : kindOf(s.kind).fresh;
+      const title = s.kind === "SOP" ? `🧪 PR SOP ${s.wait ? "· WAIT (EA waits)" : "· ENTRY NOW"}` : s.test ? "🧪 EA TEST (not a real setup)" : s.setup === "SNR" ? `🧪 SNR BREAKOUT ${s.kind.toUpperCase()} TEST (admin only)` : s.nine && s.trial ? "🧪 9:59 AM SETUP TEST (admin only)" : s.setup === "BRK8" ? "🧪 8 AM BREAK + RETEST TEST (admin only)" : s.setup === "KING" ? "🧪 ZONE KING TEST (admin only)" : s.trial ? `🧪 ${s.kind.toUpperCase()} TEST (admin only)` : s.nine ? "🕘 9:59 AM SETUP" : s.news === "pre" ? "📰 NEWS SIGNAL" : s.news === "recovery" ? "🔁 RECOVERY SETUP (after news spike)" : kindOf(s.kind).fresh;
       for (const c of chats) { await sendLive(c, sig, title); await new Promise((r) => setTimeout(r, 60)); }
       await sendChart(chats, sig).catch((e) => console.error("signal chart failed", e));
       return;
