@@ -1502,7 +1502,8 @@ async function kingScan(sym, G, all) {
 }
 
 /* ---------- Zone map for the EA: the current S&D zones and SNR levels (gold), saved every scan ---------- */
-// S&D: fresh unbroken zones (the bot's own rules, smZones) on M15, H1 and H4, the 3 nearest on each side of price per timeframe.
+// S&D: STRONG zones only (admin, 2 Dec 2026): the Zone King rules (kingZones: small base, move away >= 3x ATR, BOS, never touched since)
+// on M15, H1 and H4, the 3 nearest on each side of price per timeframe.
 // SNR: levels with 2+ touches (snrLevels) on M15, H1, H4 and D1, the 3 nearest above and below price per timeframe.
 // Kept in app_settings "map_<SYM>" as JSON; eaFeed sends it as Z| and L| lines, the EA (1.32+) draws them.
 const MAP = { zoneTf: [15, 60, 240], levelTf: [15, 60, 240, 1440], each: 3, far: 8 };
@@ -1514,7 +1515,7 @@ async function mapSave(sym, G) {
     const c = G(tf); if (!c || c.length < 60) continue;
     const a = atr(c);
     for (const dir of [1, -1]) {
-      const z = smZones(c, dir).filter((q) => (dir > 0 ? q.top < price : q.bot > price) && Math.abs((dir > 0 ? q.top : q.bot) - price) <= MAP.far * a)
+      const z = kingZones(c).filter((q) => q.dir === dir).map((q) => ({ bot: q.lo, top: q.hi, t: q.t, f: null })).filter((q) => (dir > 0 ? q.top < price : q.bot > price) && Math.abs((dir > 0 ? q.top : q.bot) - price) <= MAP.far * a)
         .sort((x, y) => Math.abs((dir > 0 ? x.top : x.bot) - price) - Math.abs((dir > 0 ? y.top : y.bot) - price))
         .reduce((out, q) => (out.length < MAP.each && !out.some((o) => q.bot <= o.top && q.top >= o.bot) ? [...out, q] : out), []); // overlapping zones: keep the nearest
       for (const q of z) zones.push([tf, dir, r(q.bot), r(q.top), q.t, q.f ? 1 : 0]);
@@ -2371,7 +2372,7 @@ async function sendChart(chats, s) {
 /* ---------- zone map picture: no setup yet -> the zones and SNR lines of that kind (admin only for now) ---------- */
 // Same map the EA draws (app_settings map_XAUUSD, saved every scan). Per kind: Scalping M15 zones + M15 lines, Intraday M15/H1 zones + M15/H1 lines,
 // Swing H1/H4 zones + H4/D1 lines. Chart: M15 (Swing H1), last 70 candles plus room on the right.
-const MAPK = { Scalping: { z: [15], l: [15], tf: "15min", m: 15 }, Intraday: { z: [15, 60], l: [15, 60], tf: "15min", m: 15 }, Swing: { z: [60, 240], l: [240, 1440], tf: "1h", m: 60 } };
+const MAPK = { Scalping: { z: [15, 60], l: [15], tf: "15min", m: 15 }, Intraday: { z: [15, 60], l: [15, 60], tf: "15min", m: 15 }, Swing: { z: [60, 240], l: [240, 1440], tf: "1h", m: 60 } };
 const MAP_NEAR = 2; // zones and SNR lines shown on each side of price (Telegram map and EA)
 const MTF = (m) => (m >= 1440 ? "D1" : m >= 60 ? "H" + m / 60 : "M" + m);
 function mapChartSvg(candles, zones, levels, price, title, sub) {
