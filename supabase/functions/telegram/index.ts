@@ -410,7 +410,7 @@ async function cmdStrategy(chatId) {
     "• Limit order di level tu tunggu harga datang balik (retest). TP 100 pips, SL 60 pips. Batal kalau tak kena sebelum 10 pagi.",
     "• Backtest 17 bulan: 60 trade, menang 43%, +560 pips (6 bulan: +960 pips). Entry terus masa break: rugi.",
     "",
-    "<b>4c. 👑 Zone King M30</b> (baru, 2 Dis · video CMS)",
+    "<b>4c. 👑 Zone King M30</b> · DIHENTIKAN 3 Dis (peta zone kuat masih guna rule ni)",
     "• Zone fresh yang harga lari sangat kuat (≥ 3× ATR + BOS). Harga datang balik perlahan (compression: candle kecil bertindih).",
     "• Limit di tepi zone, SL luar zone, TP 1R/2R/3R. Backtest 6 bulan: 15 trade, TP1 67%, +8R.",
     "",
@@ -1461,6 +1461,8 @@ async function snrScan(sym, G, all, kind) {
 // Compression = price comes back slowly: the last 8 M30 candles small (body <= 1.2 ATR), overlapping, drifting >= 0.7 ATR toward the zone.
 // Entry = limit at the zone edge, SL beyond the zone (+0.2 ATR), TP 1R / 2R / 3R, limit cancelled after 12 h, trade closed after 24 h.
 // MT5 gold, 3 pips spread, M5 fills: 6 months 15 trades, TP1 67%, +8.0R (+1025 pips), both halves positive. M15 / H1 zones lost.
+// Zone King SIGNALS are OFF (admin, 3 Dec 2026). kingZones still feeds the strong-zone map. Set KING_ON = true to bring the signals back.
+const KING_ON = false;
 const KING = { tf: 30, imp: 3, cpn: 8, bmax: 1.2, ov: 0.6, drift: 0.7, near: 0.3, buf: 0.2, min: 30, max: 200, look: 150, expire: 12, life: 24, cool: 1 };
 const KING_TP = [[1, 0, Infinity], [2, 0, Infinity], [3, 0, Infinity]];
 function kAtr(c, i, n = 14) { let s = 0; for (let j = i - n + 1; j <= i; j++) s += c[j].h - c[j].l; return s / n; }
@@ -1683,7 +1685,7 @@ async function autoScan() {
       await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, ...s, status: "running", auto: true, ...(TRIAL.includes(kind) ? { trial: true } : {}), time: Date.now(), closedAt: null } });
     }
     if (snd) for (const kind of ["Swing", "Scalping", "Intraday"]) await snrScan(sym, sndG, all, kind).catch((e) => console.error("SNR breakout failed", kind, e));
-    if (snd) await kingScan(sym, sndG, all).catch((e) => console.error("Zone King failed", e));
+    if (snd && KING_ON) await kingScan(sym, sndG, all).catch((e) => console.error("Zone King failed", e));
     if (snd) for (const st of ["QM", "CONT"]) await cqScan(sym, sndG, all, st).catch((e) => console.error(st + " failed", e));
     if (snd) await mapSave(sym, sndG).catch((e) => console.error("zone map failed", e));
   }
