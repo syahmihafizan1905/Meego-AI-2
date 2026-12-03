@@ -120,7 +120,7 @@ function resultLine(s) {
   const head = s.tps && s.status !== "closed"
     ? (n >= 3 ? "🏆 <b>ALL TP HIT</b>" : n === 2 ? "✅ <b>TP2 HIT</b> · rest closed at TP1" : n === 1 ? "✅ <b>TP1 HIT</b> · rest closed at entry" : "❌ <b>HIT SL</b>")
     : s.status === "tp" ? "✅ <b>HIT TP</b>" : s.status === "sl" ? "❌ <b>HIT SL</b>" : s.status === "closed" ? "⏹ <b>CLOSED</b>" : "➖ <b>BREAKEVEN</b>";
-  return `${head} · <b>${p > 0 ? "+" : ""}${p} pips</b>${s.tps ? " (avg of 3 TPs)" : ""}`;
+  return `${head} · <b>${p > 0 ? "+" : ""}${p} pips</b>`;
 }
 // Entry zone: from the entry toward the SL (a better price), at most 40 pips and never more than 30% of the risk
 const ZONE_PIPS = 40;
@@ -481,7 +481,7 @@ async function cmdHistory(chatId, a) {
     `⏳ Running now: <b>${running}</b>`,
     ...(rows.length ? ["", "<b>Last 10 closed</b> (closing time)", ...rows] : []),
     "",
-    "<i>Win = TP hit (with 3 TPs: TP1 hit). Pips = average of the 3 TPs.</i>",
+    "<i>Win = TP1 hit or better.</i>",
   ].join("\n"));
 }
 async function cmdPlan(chatId, a) {
@@ -2754,8 +2754,8 @@ async function onDbEvent(ev) {
         : s.status === "tp" ? "✅ <b>HIT TP</b>" : s.status === "sl" ? "❌ <b>HIT SL</b>" : s.status === "closed" ? "⏹ <b>CLOSED</b> (time limit)" : "➖ <b>BREAKEVEN</b>";
       const all = s.tps && (s.tpHit || 0) >= s.tps.length, top = all ? pipsBetween(s.tps[s.tps.length - 1], s.entry, s.sym) : 0;
       await broadcast(chats, all
-        ? `🏆 <b>TP${s.tps.length}/${s.tps.length} HIT WITH +${top} PIPS</b> ${"✅".repeat(s.tps.length)}\n${who}\nAll targets hit · average <b>+${p} pips</b> (3 TPs)`
-        : `${head}\n${who}\n<b>${p > 0 ? "+" : ""}${p} pips</b>${s.tps ? " (avg of 3 TPs)" : ""}`);
+        ? `🏆 <b>TP${s.tps.length}/${s.tps.length} HIT WITH +${top} PIPS</b> ${"✅".repeat(s.tps.length)}\n${who}\nAll targets hit · average <b>+${p} pips</b>`
+        : `${head}\n${who}\n<b>${p > 0 ? "+" : ""}${p} pips</b>`);
       return refreshLive(); // mark the earlier signal messages as closed
     }
     return;
