@@ -426,10 +426,11 @@ async function cmdStrategy(chatId) {
     "• ⚡ <b>Scalping</b>: DIHENTIKAN 2 Dis (entry terus tanpa pengesahan, rugi dalam backtest dan live). Scalping guna SNR sahaja.",
     "• 📈 <b>Intraday</b>: zone H1 + candle pengesahan M15 (engulfing, rejection atau CHoCH) + ruang ≥ 1.5R ke swing seterusnya. SL 30–200 pips.",
     "• ⭐ <b>Swing</b>: trend D1, zone H4 + pengesahan H4. SL 60–600 pips.",
+    "• ✅ Kualiti: Intraday perlu sekurang-kurangnya 2 tanda pengesahan (Sweep, CHoCH, BOS, Engulfing, Rejection, FVG, SNR).",
     "• Tanda bonus dalam signal: Sweep, CHoCH, BOS, Engulfing, Rejection, FVG, SNR.",
     "",
     "<b>6. SNR breakout · RBS / SBR</b>",
-    "• Level = sekurang-kurangnya 2 swing high/low yang dekat sama (dalam 0.3× ATR).",
+    "• Level = sekurang-kurangnya 2 swing high/low yang dekat sama (dalam 0.3× ATR). Scalping: 3 sentuhan.",
     "• Breakout = candle kuat (badan ≥ 50%) tutup tembus level yang harga hormat sebelum ni.",
     "• Retest = harga datang balik ke level dalam 3 candle terakhir.",
     "• MSnR rule: kalau ada candle tutup balik tembus level → RBS/SBR gagal, tiada signal.",
@@ -1368,6 +1369,9 @@ async function sndReady(kind, G, price, used, sym) {
 function sndSetup(kind, G, price, used) {
   const s = smc(kind, G, used);
   if (!s) return null;
+  // quality only (admin, 3 Dec 2026): Intraday needs 2+ confirmations (Sweep / CHoCH / BOS / Engulfing / Rejection / FVG / SNR).
+  // H1 zone + M15 confirm, 6 months: 43 trades TP1 53% +644 pips -> 42 trades TP1 55% +795 pips. Swing: no change in the test, not applied.
+  if (kind === "Intraday" && (s.opt || []).length < 2) return null;
   const tf = (x) => (x >= 240 ? "H4" : x >= 60 ? "H1" : "M" + x), k = KX[kind];
   return { dir: s.dir, entry: s.entry, sl: s.sl, zkey: s.key, zone: [Number(s.z.bot.toFixed(2)), Number(s.z.top.toFixed(2))], order: "instant", ...(kind === "Swing" ? { life: k.life } : {}),
     note: `🤖 MEEGO AI · ${s.dir > 0 ? "Demand" : "Supply"} zone ${tf(k.zt)} ${s.z.bot.toFixed(2)} - ${s.z.top.toFixed(2)} · ${s.opt.join(" + ")}` };
@@ -1417,7 +1421,8 @@ async function scalpTouch(sym, G, price, used) {
 const SNRB = { look: 160, piv: 3, tol: 0.3, touches: 2, clean: 24, body: 0.5, full: 0.7, beyond: 0.1, win: 16, near: 0.2, back: 0, far: 0.6, buf: 0.25 };
 // lt: level timeframe, bt: break timeframe (minutes); min/max: stop in pips; open/cool(h)/day: limits; life: hours
 const SNRK = {
-  Scalping: { lt: 15, bt: 5, clean: 36, min: 20, max: 100, open: 1, cool: 0.5, day: 5, life: 3 },
+  // touches 3 (admin, 3 Dec 2026: quality setups only): M5/M1 2 months -1019 pips (182 trades, TP1 31%) -> -133 pips (98 trades, TP1 36%)
+  Scalping: { lt: 15, bt: 5, clean: 36, min: 20, max: 100, open: 1, cool: 0.5, day: 5, life: 3, touches: 3 },
   Intraday: { lt: 60, bt: 15, min: 30, max: 150, open: 1, cool: 1, day: 3, life: 24 },
   Swing: { lt: 240, bt: 60, min: 60, max: 300, open: 1, cool: 4, day: 2, life: 120 },
 };
