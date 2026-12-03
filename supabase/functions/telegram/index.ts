@@ -441,6 +441,11 @@ async function cmdStrategy(chatId) {
     `• ⭐ Swing: ${tfs("Swing")}, SL ${k("Swing").min}–${k("Swing").max} pips (D1 sampai 1500) · backtest H4 +211 pips (17 bulan), D1 jarang`,
     "• Satu breakout = satu signal sahaja (Scalping dulu, lepas tu Intraday).",
     "",
+    "<b>7. SNR rejection (reject support → BUY, reject resistance → SELL)</b>",
+    "• Level dah dihormat 2+ kali. Harga datang balik, tak tutup tembus, candle pin bar / engulfing → entry. SL belakang wick.",
+    "• Setiap timeframe sendiri: Scalping M5 atau M3, Intraday H1 atau M15, Swing D1 atau H4.",
+    `• Status: Scalping ${REJ_ON.Scalping ? "ON" : "OFF"} (+1014 pips, 2 bulan) · Intraday ${REJ_ON.Intraday ? "ON" : "OFF"} (−2036 pips, 6 bulan) · Swing ${REJ_ON.Swing ? "ON" : "OFF"} (+485 pips, 17 bulan).`,
+    "",
     "<b>🎯 TP &amp; pengurusan</b>",
     "• ⚡ Scalping: TP1 50–100, TP2 100–200, TP3 200–500 pips.",
     "• 📈 Intraday: TP1 ≥ 100, TP2 ≥ 150, TP3 ≥ 200 pips.",
@@ -470,7 +475,7 @@ async function cmdHistory(chatId, a) {
     const t = s.closedAt || s.time, day = myDay(t, { weekday: "long", day: "numeric", month: "short", year: "numeric" }), p = sigPips(s);
     if (day !== lastDay) rows.push(...(rows.length ? [""] : []), `🗓 <b>${day}</b>`);
     lastDay = day;
-    rows.push(`${isWin(s) ? "✅" : p < 0 ? "❌" : "➖"}${s.tps ? ` TP${s.tpHit || 0}` : ""} ${new Date(t + 8 * 3600000).toISOString().slice(11, 16)} ${s.dir > 0 ? "BUY" : "SELL"} ${esc(s.sym)} · ${esc(s.setup === "SNR" ? "SNR " + s.kind : s.setup === "BRK8" ? "8 AM Break" : s.setup === "KING" ? "Zone King" : s.setup === "QM" ? "QM Reversal" : s.setup === "CONT" ? "Continuation" : s.nine ? "9:59 AM" : s.kind)} <b>${p > 0 ? "+" : ""}${p}</b> pips`);
+    rows.push(`${isWin(s) ? "✅" : p < 0 ? "❌" : "➖"}${s.tps ? ` TP${s.tpHit || 0}` : ""} ${new Date(t + 8 * 3600000).toISOString().slice(11, 16)} ${s.dir > 0 ? "BUY" : "SELL"} ${esc(s.sym)} · ${esc(s.setup === "SNR" ? "SNR " + s.kind : s.setup === "REJ" ? "Rejection " + s.kind : s.setup === "BRK8" ? "8 AM Break" : s.setup === "KING" ? "Zone King" : s.setup === "QM" ? "QM Reversal" : s.setup === "CONT" ? "Continuation" : s.nine ? "9:59 AM" : s.kind)} <b>${p > 0 ? "+" : ""}${p}</b> pips`);
   }
   return send(chatId, [
     "📊 <b>MEEGO AI · Signal history</b> (Malaysia time)",
@@ -1544,6 +1549,76 @@ async function snrScan(sym, G, all, kind) {
   Object.assign(s, tpPlan(sym, s.dir, s.entry, s.sl, kind === "Swing" ? SWING_TP : kind === "Intraday" ? INTRADAY_TP : TP_PLAN));
   await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, ...s, status: "running", auto: true, trial: true, time: Date.now(), closedAt: null } });
 }
+/* ---------- SNR rejection / bounce (gold), admin-only trial ---------- */
+// Admin, 3 Dec 2026: "price reject resistance -> cari sell, reject support -> cari buy", on every timeframe on its own.
+// a support that price already rejected 2+ times -> BUY on a new rejection there; resistance mirrored -> SELL.
+// Level: 2+ swing points on the level timeframe (snrLevels). Entry timeframe: price touches the level (within `near` x ATR) without closing
+// beyond it, and the last candle is a rejection (pin bar / engulfing) closing away from the level. `twice`: the entry timeframe must also show
+// an earlier rejection of the same level in this visit (double bottom / double top). Not against a strong trend on the level timeframe.
+function snrBounce(H, M, used, k) {
+  const P = { ...SNRB, ...k }, n = M.length;
+  if (H.length < 60 || n < 60) return null;
+  const { levels } = snrLevels(H, P), a = atr(M), strong = smStrong(H), L = M[n - 1];
+  let best = null;
+  for (const lv of levels) {
+    for (const dir of [1, -1]) {
+      if (strong === -dir) continue;
+      if ((L.c - lv.v) * dir <= 0) continue; // price on the right side: above a support (BUY), below a resistance (SELL)
+      const tip = (x) => (dir > 0 ? x.l : x.h), at = (x) => (tip(x) - lv.v) * dir <= P.near * a;
+      if (!at(L) || !rejectionCandle(M, dir)) continue;
+      if ((L.c - lv.v) * dir > (P.far || 1) * a) continue;
+      const visit = M.slice(-(P.visit || 12));
+      if (visit.some((x) => (x.c - lv.v) * dir < -P.beyond * a)) continue; // closed through the level: broken, not a bounce
+      if (P.twice) {
+        let ok = false;
+        for (let j = n - 3; j >= n - (P.visit || 12); j--) if (at(M[j]) && rejectionCandle(M.slice(0, j + 1), dir)) { ok = true; break; }
+        if (!ok) continue;
+      }
+      const key = "R" + lv.first + dir + "_" + Math.floor(L.t / 864e5);
+      if (used.has(key) || used.has("R" + lv.first + dir + "_" + (Math.floor(L.t / 864e5) - 1))) continue;
+      const ext = dir > 0 ? Math.min(...M.slice(-3).map((x) => x.l)) : Math.max(...M.slice(-3).map((x) => x.h));
+      const sl = ext - dir * P.buf * a, risk = Math.abs(L.c - sl);
+      if (P.wick) { const w = dir > 0 ? Math.min(L.o, L.c) - L.l : L.h - Math.max(L.o, L.c); if (w < P.wick * a) continue; } // a real rejection wick
+      if (P.room) { // quality: the next opposite level is at least `room` x the stop away
+        const opp = levels.map((l) => l.v).filter((v) => (v - L.c) * dir > 0.05 * risk).sort((u, w) => (u - w) * dir)[0];
+        if (opp !== undefined && Math.abs(opp - L.c) < P.room * risk) continue;
+      }
+      if (!best || lv.n > best.lv.n) best = { dir, key, entry: L.c, sl, lv, a };
+    }
+  }
+  return best;
+}
+// Backtest (MT5 gold, 3 pips spread, the kind's own TPs): Scalping M5|M3 (room 1.5) 2 months 105 trades TP1 46% +1014 pips;
+// Swing H4 17 months 13 trades TP1 46% +485 pips (D1 never fired; room / 3 touches / trend filters were worse);
+// Intraday H1|M15 6 months 60 trades TP1 22% -2036 pips (every filter and 1R/2R/3R TPs still lost) -> Intraday OFF until the admin says so.
+const REJ_ON = { Scalping: true, Intraday: false, Swing: true };
+const REJP = { Scalping: [{ lt: 5, bt: 5 }, { lt: 3, bt: 3 }], Intraday: [{ lt: 60, bt: 60 }, { lt: 15, bt: 15 }], Swing: [{ lt: 1440, bt: 1440, max: 1500, life: 240 }, { lt: 240, bt: 240 }] };
+async function rejScan(sym, G, all, kind) {
+  if (!REJ_ON[kind]) return;
+  const k = SNRK[kind], mine = all.filter((s) => s.setup === "REJ" && s.kind === kind && s.sym === sym && !s.test);
+  if (mine.filter((s) => s.status === "running").length >= k.open) return;
+  if (Date.now() - Math.max(0, ...mine.map((s) => s.closedAt || s.time)) < k.cool * 3600000) return;
+  if (mine.filter((s) => s.time >= Date.now() - 86400000).length >= k.day) return;
+  const used = new Set(all.filter((s) => s.setup === "REJ" && s.sym === sym).map((x) => x.zkey).filter(Boolean));
+  let b = null, kk = k;
+  for (const pr of REJP[kind]) {
+    const q = { ...k, ...pr }, L = G(q.lt), B = G(q.bt);
+    if (!L || !B) continue;
+    b = snrBounce(L, B, used, q);
+    if (b) { kk = q; break; }
+  }
+  if (!b) return;
+  const lo = b.lv.v - SNRB.near * b.a, hi = b.lv.v + SNRB.near * b.a, d = digits(sym), side = b.dir > 0 ? "support" : "resistance";
+  const lvls = snrLevels(G(kk.lt), { ...SNRB, ...kk }).levels.map((l) => [Number(l.v.toFixed(d)), l.n]);
+  const s = { dir: b.dir, entry: b.entry, sl: b.sl, zkey: b.key, zone: [Number(lo.toFixed(2)), Number(hi.toFixed(2))], order: "instant", setup: "REJ", life: kk.life, level: Number(b.lv.v.toFixed(d)), levels: lvls, lvFrom: b.lv.first,
+    note: `🤖 MEEGO AI · SNR rejection · ${TFN(kk.lt)} ${side} ${b.lv.v.toFixed(2)} (${b.lv.n} touches) rejected again with a ${TFN(kk.bt)} pin bar / engulfing → ${b.dir > 0 ? "BUY" : "SELL"}` };
+  if (!(await reprice(s, sym))) return;
+  const rp = Math.abs(s.entry - s.sl) / pip(sym);
+  if (rp < kk.min || rp > kk.max) return;
+  for (const f of ["entry", "sl"]) s[f] = Number(s[f].toFixed(d));
+  Object.assign(s, tpPlan(sym, s.dir, s.entry, s.sl, kind === "Swing" ? SWING_TP : kind === "Intraday" ? INTRADAY_TP : TP_PLAN));
+  await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, ...s, status: "running", auto: true, trial: true, time: Date.now(), closedAt: null } });
+}
 /* ---------- Zone King + compression (gold M30), admin-only trial ---------- */
 // From the CMS / Mansor Sapari video "Rahsia Sharp Entry dalam Zone King" (2 Dec 2026):
 // King zone = a small base candle, then an explosive move away (>= 3x ATR in 1-3 candles) that breaks the last swing (BOS), never touched since.
@@ -1775,6 +1850,7 @@ async function autoScan() {
       await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, ...s, status: "running", auto: true, ...(TRIAL.includes(kind) ? { trial: true } : {}), time: Date.now(), closedAt: null } });
     }
     if (snd) for (const kind of ["Swing", "Scalping", "Intraday"]) await snrScan(sym, sndG, all, kind).catch((e) => console.error("SNR breakout failed", kind, e));
+    if (snd) for (const kind of ["Swing", "Scalping", "Intraday"]) await rejScan(sym, sndG, all, kind).catch((e) => console.error("SNR rejection failed", kind, e));
     if (snd && KING_ON) await kingScan(sym, sndG, all).catch((e) => console.error("Zone King failed", e));
     if (snd) for (const st of ["QM", "CONT"]) await cqScan(sym, sndG, all, st).catch((e) => console.error(st + " failed", e));
     if (snd) await mapSave(sym, sndG).catch((e) => console.error("zone map failed", e));
@@ -2442,7 +2518,7 @@ function chartSvg(o) {
       zl += `<text x="${L + 4}" y="${y(v) - 4}" font-size="11" fill="${col}">${v > entry ? "RESISTANCE" : "SUPPORT"} ${f(v)} (${nT}x)</text>`;
     }
     // the broken level as a band: its old role (resistance for RBS) from the first touch to the breakout, its new role after it
-    const nm = dir > 0 ? "RBS" : "SBR", oldC = dir > 0 ? RED : BLUE, newC = dir > 0 ? BLUE : RED, oldN = dir > 0 ? "RESISTANCE" : "SUPPORT", newN = dir > 0 ? "SUPPORT" : "RESISTANCE";
+    const nm = snr.rej ? "REJECTION" : dir > 0 ? "RBS" : "SBR", oldC = dir > 0 ? RED : BLUE, newC = dir > 0 ? BLUE : RED, oldN = dir > 0 ? "RESISTANCE" : "SUPPORT", newN = dir > 0 ? "SUPPORT" : "RESISTANCE";
     const band = Array.isArray(snr.zone) ? snr.zone : [snr.key, snr.key], by = Math.min(y(Math.max(...band)), y(snr.key) - 3), bh = Math.max(6, y(Math.min(...band)) - by);
     const at = (t) => (t ? candles.findLastIndex((c) => c.t <= t) : -1), bi = at(snr.bt), ri = at(snr.rt);
     const fi = snr.from ? Math.max(0, candles.findIndex((c) => c.t >= snr.from)) : 0, x0 = x(fi < 0 ? 0 : fi) - step / 2, xb = bi >= 0 ? x(bi) : x0;
@@ -2525,10 +2601,10 @@ async function signalChart(s) {
   if (list.length < 20) return null;
   const word = s.dir > 0 ? "BUY" : "SELL", my = new Date(s.time + 8 * 3600000), zt = Number((String(s.zkey || "").match(/^Z(\d{13})/) || [])[1] || 0);
   const why = String(s.note || "").replace(/^🤖 MEEGO AI · /, "").replace(/^(Demand|Supply) zone \S+ [\d.]+ - [\d.]+ · /, "");
-  const label = s.test ? "EA TEST" : s.setup === "SNR" ? "SNR " + s.kind.toUpperCase() : s.setup === "BRK8" ? "8 AM BREAK" : s.setup === "KING" ? "ZONE KING" : s.setup === "QM" ? "QM REVERSAL" : s.setup === "CONT" ? "CONTINUATION" : s.nine ? "9:59 AM SETUP" : s.news === "pre" ? "NEWS" : s.news === "recovery" ? "RECOVERY" : s.kind.toUpperCase();
+  const label = s.test ? "EA TEST" : s.setup === "SNR" ? "SNR " + s.kind.toUpperCase() : s.setup === "REJ" ? "REJECTION " + s.kind.toUpperCase() : s.setup === "BRK8" ? "8 AM BREAK" : s.setup === "KING" ? "ZONE KING" : s.setup === "QM" ? "QM REVERSAL" : s.setup === "CONT" ? "CONTINUATION" : s.nine ? "9:59 AM SETUP" : s.news === "pre" ? "NEWS" : s.news === "recovery" ? "RECOVERY" : s.kind.toUpperCase();
   const opts = {
-    candles: list, dir: s.dir, entry: s.entry, sl: s.sl0 ?? s.sl, tps: s.tps || [s.tp], zone: Array.isArray(s.zone) && s.setup !== "SNR" ? s.zone : null, zoneFrom: zt, tf: min, digits: digits(s.sym),
-    snr: s.setup === "SNR" && Array.isArray(s.zone) ? { key: s.level ?? (s.zone[0] + s.zone[1]) / 2, levels: s.levels || [], zone: s.zone, bt: s.bt, rt: s.rt, from: s.lvFrom } : null,
+    candles: list, dir: s.dir, entry: s.entry, sl: s.sl0 ?? s.sl, tps: s.tps || [s.tp], zone: Array.isArray(s.zone) && s.setup !== "SNR" && s.setup !== "REJ" ? s.zone : null, zoneFrom: zt, tf: min, digits: digits(s.sym),
+    snr: (s.setup === "SNR" || s.setup === "REJ") && Array.isArray(s.zone) ? { key: s.level ?? (s.zone[0] + s.zone[1]) / 2, levels: s.levels || [], zone: s.zone, bt: s.bt, rt: s.rt, from: s.lvFrom, rej: s.setup === "REJ" } : null,
     title: `${label} ${word} ${s.sym}`, sub: `${min === 60 ? "H1" : "M15"} · ${my.toISOString().slice(0, 10).split("-").reverse().join("/")} ${my.toISOString().slice(11, 16)} MYT${why ? " · " + why.slice(0, 90) : ""}`,
   };
   const svg = chartSvg(opts);
@@ -2645,7 +2721,7 @@ async function onDbEvent(ev) {
     const chats = await audience(s.kind, !!s.trial);
     if (ev.op === "INSERT" && s.status === "running") {
       const sig = { id: ev.record.id, ...s };
-      const title = s.kind === "SOP" ? `🧪 PR SOP ${s.wait ? "· WAIT (EA waits)" : "· ENTRY NOW"}` : s.test ? "🧪 EA TEST (not a real setup)" : s.setup === "SNR" ? `🧪 SNR BREAKOUT ${s.kind.toUpperCase()} TEST (admin only)` : s.nine && s.trial ? "🧪 9:59 AM SETUP TEST (admin only)" : s.setup === "BRK8" ? "🧪 8 AM BREAK + RETEST TEST (admin only)" : s.setup === "KING" ? "🧪 ZONE KING TEST (admin only)" : s.setup === "QM" ? "🧪 QM REVERSAL TEST (admin only)" : s.setup === "CONT" ? "🧪 CONTINUATION TEST (admin only)" : s.trial ? `🧪 ${s.kind.toUpperCase()} TEST (admin only)` : s.nine ? "🕘 9:59 AM SETUP" : s.news === "pre" ? "📰 NEWS SIGNAL" : s.news === "recovery" ? "🔁 RECOVERY SETUP (after news spike)" : kindOf(s.kind).fresh;
+      const title = s.kind === "SOP" ? `🧪 PR SOP ${s.wait ? "· WAIT (EA waits)" : "· ENTRY NOW"}` : s.test ? "🧪 EA TEST (not a real setup)" : s.setup === "SNR" ? `🧪 SNR BREAKOUT ${s.kind.toUpperCase()} TEST (admin only)` : s.setup === "REJ" ? `🧪 SNR REJECTION ${s.kind.toUpperCase()} TEST (admin only)` : s.nine && s.trial ? "🧪 9:59 AM SETUP TEST (admin only)" : s.setup === "BRK8" ? "🧪 8 AM BREAK + RETEST TEST (admin only)" : s.setup === "KING" ? "🧪 ZONE KING TEST (admin only)" : s.setup === "QM" ? "🧪 QM REVERSAL TEST (admin only)" : s.setup === "CONT" ? "🧪 CONTINUATION TEST (admin only)" : s.trial ? `🧪 ${s.kind.toUpperCase()} TEST (admin only)` : s.nine ? "🕘 9:59 AM SETUP" : s.news === "pre" ? "📰 NEWS SIGNAL" : s.news === "recovery" ? "🔁 RECOVERY SETUP (after news spike)" : kindOf(s.kind).fresh;
       for (const c of chats) { await sendLive(c, sig, title); await new Promise((r) => setTimeout(r, 60)); }
       await sendChart(chats, sig).catch((e) => console.error("signal chart failed", e));
       return;
