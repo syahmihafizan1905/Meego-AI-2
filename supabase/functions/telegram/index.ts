@@ -399,7 +399,7 @@ async function cmdStrategy(chatId) {
   await send(chatId, [
     "<b>🧪 TRIAL (kau sahaja, belum ke customer)</b>",
     "",
-    "<b>4. 🕘 9:59 AM setup</b> (baru, 27 Nov)",
+    "<b>4. 🕘 9:59 AM setup</b> · DIHENTIKAN 3 Dis",
     "• 9:55 pagi: heads-up. 9:59 pagi: semak candle H1 9–10 pagi (Malaysia).",
     "• Badan candle ≥ 0.3× purata range H1, dan harga sebelah trend (atas MA50 H1 = BUY, bawah = SELL).",
     "• Entry terus. SL 150 pips, TP 150 / 300 / 450 pips, tutup selepas 12 jam.",
@@ -1111,6 +1111,8 @@ async function newsRecovery() {
 //   17 months (H1): 172 trades, TP1 56%, +31.3R (both halves positive) · last 6 months (M5): 61 trades, TP1 64%, +16.6R.
 //   Following the 8-9 AM candle at 9:00 (the TikTok "close candle jam 9" idea) lost: 391 trades, -55R.
 // Admin-only trial for now (trial: true). Checked every minute by the "news" cron: 9:55 heads-up, 9:59 signal.
+// OFF (admin, 3 Dec 2026). Set NINE_ON = true to bring it back.
+const NINE_ON = false;
 const NINE = { body: 0.3, ma: 50, sl: 150, life: 12 };
 const NINE_TP = [[1, 0, Infinity], [2, 0, Infinity], [3, 0, Infinity]];
 async function nineSetup(now = Date.now()) {
@@ -2588,7 +2590,7 @@ async function onDbEvent(ev) {
     return;
   }
   if (ev.event === "news") {
-    await nineSetup().catch((e) => console.error("9:59 setup failed", e));
+    if (NINE_ON) await nineSetup().catch((e) => console.error("9:59 setup failed", e));
     if (EIGHT_ON) await eightSetup().catch((e) => console.error("8 AM break setup failed", e));
     return newsAlert().catch((e) => console.error("news alert failed", e));
   }
