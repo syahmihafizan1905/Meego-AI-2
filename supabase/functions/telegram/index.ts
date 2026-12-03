@@ -372,7 +372,7 @@ function historyStats(list, now = Date.now()) {
 }
 // Admin only: every strategy the bot uses and how (kept in step with the code: news, 9:59, S&D = KX/SM/TOUCH, SNR = SNRB/SNRK, EA 1.31)
 async function cmdStrategy(chatId) {
-  const k = (n) => SNRK[n], NL = String.fromCharCode(10), tfs = (n) => SNRP[n].map((p) => `level ${TFN(p.lt)} → entry ${TFN(p.bt)}`).join(" atau ");
+  const k = (n) => SNRK[n], NL = String.fromCharCode(10), tfs = (n) => SNRP[n].map((p) => (p.lt === p.bt ? TFN(p.lt) : `level ${TFN(p.lt)} → entry ${TFN(p.bt)}`)).join(" atau ");
   await send(chatId, [
     "🧠 <b>STRATEGY MEEGO AI</b> (admin sahaja)",
     "Semua untuk gold XAUUSD. Bot scan sendiri setiap beberapa minit, guna candle yang dah tutup sahaja.",
@@ -424,8 +424,8 @@ async function cmdStrategy(chatId) {
     "• Zone = candle base kecil, lepas tu harga lari kuat (≥ 1.3× ATR dalam 1–3 candle). Zone mesti belum ditembus (close).",
     "• Tak boleh lawan trend kuat (struktur HH/HL + EMA50).",
     "• ⚡ <b>Scalping</b>: DIHENTIKAN 2 Dis (entry terus tanpa pengesahan, rugi dalam backtest dan live). Scalping guna SNR sahaja.",
-    "• 📈 <b>Intraday</b>: zone H1 + candle pengesahan M15 (engulfing, rejection atau CHoCH) + ruang ≥ 1.5R ke swing seterusnya. SL 30–200 pips.",
-    "• ⭐ <b>Swing</b>: trend D1, zone H4 + pengesahan H4. SL 60–600 pips.",
+    "• 📈 <b>Intraday</b>: zone + candle pengesahan dalam timeframe sama, M15 atau H1 (engulfing, rejection atau CHoCH) + ruang ≥ 1.5R ke swing seterusnya. SL 30–200 pips.",
+    "• ⭐ <b>Swing</b>: zone + pengesahan dalam timeframe sama, H4 atau D1 (trend D1). SL 60–600 pips.",
     "• ✅ Kualiti: Intraday perlu sekurang-kurangnya 2 tanda pengesahan (Sweep, CHoCH, BOS, Engulfing, Rejection, FVG, SNR).",
     "• Tanda bonus dalam signal: Sweep, CHoCH, BOS, Engulfing, Rejection, FVG, SNR.",
     "",
@@ -435,9 +435,9 @@ async function cmdStrategy(chatId) {
     "• Retest = harga datang balik ke level dalam 3 candle terakhir.",
     "• MSnR rule: kalau ada candle tutup balik tembus level → RBS/SBR gagal, tiada signal.",
     "• Entry = candle terakhir tutup menjauhi level. SL di belakang level / wick retest.",
-    `• ⚡ Scalping: ${tfs("Scalping")}, SL ${k("Scalping").min}–${k("Scalping").max} pips · backtest M5/M5: 2 bulan +274 pips`,
-    `• 📈 Intraday: ${tfs("Intraday")}, SL ${k("Intraday").min}–${k("Intraday").max} pips · backtest H1/M15: 6 bulan +1314 pips`,
-    `• ⭐ Swing: ${tfs("Swing")}, SL ${k("Swing").min}–${k("Swing").max} pips (D1 sampai 1500) · backtest D1/H4: 17 bulan +257 pips`,
+    `• ⚡ Scalping: ${tfs("Scalping")}, SL ${k("Scalping").min}–${k("Scalping").max} pips · backtest M5 +274, M3 +147 pips (2 bulan)`,
+    `• 📈 Intraday: ${tfs("Intraday")}, SL ${k("Intraday").min}–${k("Intraday").max} pips · backtest M15 +677, H1 −476 pips (6 bulan)`,
+    `• ⭐ Swing: ${tfs("Swing")}, SL ${k("Swing").min}–${k("Swing").max} pips (D1 sampai 1500) · backtest H4 +211 pips (17 bulan), D1 jarang`,
     "• Satu breakout = satu signal sahaja (Scalping dulu, lepas tu Intraday).",
     "",
     "<b>🎯 TP &amp; pengurusan</b>",
@@ -1260,8 +1260,8 @@ function smStrong(c) { // strong trend: structure AND price beyond a sloping EMA
   const e = ema(c.slice(-300).map((x) => x.c), 50), v = e[e.length - 1], o = e[e.length - 6], cl = c[c.length - 1].c;
   return (cl - v) * s.dir > 0 && (v - o) * s.dir > 0 ? s.dir : 0;
 }
-function smc(kind, G, used) {
-  const k = KX[kind], S = G(k.st), Z = G(k.zt), C = G(k.ct);
+function smc(kind, G, used, kk) {
+  const k = { ...KX[kind], ...(kk || {}) }, S = G(k.st), Z = G(k.zt), C = G(k.ct);
   if (C.length < 60 || Z.length < 60) return null;
   const z15 = atr(Z), ac = atr(C), n = C.length, s = smStruct(S), strong = smStrong(S);
   let best = null;
@@ -1306,7 +1306,8 @@ function sndCandles(sym, m1, m15, h1) {
   const H1 = join(h1, 60), by = { 5: done(group(g, 5), 5).filter((x) => x.t >= first).slice(-400), 15: join(m15, 15), 60: H1, 240: done(group(done(h1.slice(0, -1), 60).concat(H1.filter((x) => !h1.slice(0, -1).some((y) => y.t === x.t))), 240), 240).slice(-400) };
   // M12 from the M1 candles; D1 from the H1 candles, days starting 22:00 UTC (the gold session)
   by[12] = done(group(g, 12), 12).filter((x) => x.t >= first).slice(-400);
-  by[1] = done(g, 1).slice(-400); // M1 (Scalping SNR entries, 3 Dec 2026)
+  by[1] = done(g, 1).slice(-400); // M1
+  by[3] = done(group(g, 3), 3).filter((x) => x.t >= first).slice(-400); // M3 (Scalping SNR, 3 Dec 2026)
   by[30] = done(group(by[15], 30), 30); // Zone King zones (M30 from the M15 candles)
   const hAll = done(h1.slice(0, -1), 60).concat(H1.filter((x) => !h1.slice(0, -1).some((y) => y.t === x.t))), sh = 2 * 3600000;
   by[1440] = group(hAll.map((x) => ({ ...x, t: x.t + sh })), 1440).map((x) => ({ ...x, t: x.t - sh })).slice(0, -1); // the running day is not finished
@@ -1366,13 +1367,24 @@ async function sndReady(kind, G, price, used, sym) {
     }
   }
 }
+// Each timeframe on its own (admin, 3 Dec 2026: "/" means OR): the zone and the confirmation candle on the same timeframe, trend one up.
+// Backtest (MT5 gold): Intraday M15 (2+ confirmations) 6 months 90 trades +730 pips, H1 13 trades -788, M15 or H1 together 98 trades -149;
+// Swing H4 (trend D1) 17 months 19 trades +2512 pips, D1 never fired. Admin chose all the listed timeframes anyway.
+const KXS = { Intraday: [{ st: 240, zt: 60, ct: 60 }, { st: 60, zt: 15, ct: 15 }], Swing: [{ st: 1440, zt: 1440, ct: 1440 }, { st: 1440, zt: 240, ct: 240 }] };
 function sndSetup(kind, G, price, used) {
-  const s = smc(kind, G, used);
+  for (const kk of KXS[kind] || [{}]) {
+    const r = sndOne(kind, G, used, kk);
+    if (r) return r;
+  }
+  return null;
+}
+function sndOne(kind, G, used, kk) {
+  const s = smc(kind, G, used, kk);
   if (!s) return null;
   // quality only (admin, 3 Dec 2026): Intraday needs 2+ confirmations (Sweep / CHoCH / BOS / Engulfing / Rejection / FVG / SNR).
   // H1 zone + M15 confirm, 6 months: 43 trades TP1 53% +644 pips -> 42 trades TP1 55% +795 pips. Swing: no change in the test, not applied.
   if (kind === "Intraday" && (s.opt || []).length < 2) return null;
-  const tf = (x) => (x >= 240 ? "H4" : x >= 60 ? "H1" : "M" + x), k = KX[kind];
+  const tf = (x) => (x >= 1440 ? "D1" : x >= 240 ? "H4" : x >= 60 ? "H1" : "M" + x), k = { ...KX[kind], ...kk };
   return { dir: s.dir, entry: s.entry, sl: s.sl, zkey: s.key, zone: [Number(s.z.bot.toFixed(2)), Number(s.z.top.toFixed(2))], order: "instant", ...(kind === "Swing" ? { life: k.life } : {}),
     note: `🤖 MEEGO AI · ${s.dir > 0 ? "Demand" : "Supply"} zone ${tf(k.zt)} ${s.z.bot.toFixed(2)} - ${s.z.top.toFixed(2)} · ${s.opt.join(" + ")}` };
 }
@@ -1490,9 +1502,11 @@ const TFN = (m) => (m >= 1440 ? "D1" : m >= 240 ? "H4" : m >= 60 ? "H1" : "M" + 
 const SNRP = {
   // Scalping M3-M5 only (admin, 3 Dec 2026). 2 months, M1 fills: M5 level / M5 entry 37 trades TP1 51% +274 pips (best);
   //   M5/M3 91 trades +43; M5/M1 3 touches 98 trades -133; M5/M1 182 trades -1019; M15/M5 44 trades -18; M5/M5 + M5/M3 together -104.
-  Scalping: [{ lt: 5, bt: 5 }],
-  Intraday: [{ lt: 60, bt: 15 }],
-  Swing: [{ lt: 1440, bt: 240, max: 1500, life: 240 }],
+  // Each timeframe on its own (admin, 3 Dec 2026: "/" means OR), the higher one first. Backtest, level + break + retest on one timeframe:
+  //   Scalping 2 months M5 +274, M3 +147, M3 or M5 +47 pips; Intraday 6 months M15 +677, H1 -476, M15 or H1 +310; Swing 17 months H4 +211, D1 0 trades.
+  Scalping: [{ lt: 5, bt: 5 }, { lt: 3, bt: 3 }],
+  Intraday: [{ lt: 60, bt: 60 }, { lt: 15, bt: 15 }],
+  Swing: [{ lt: 1440, bt: 1440, max: 1500, life: 240 }, { lt: 240, bt: 240 }],
 };
 async function snrScan(sym, G, all, kind) {
   const k = SNRK[kind], mine = all.filter((s) => s.setup === "SNR" && s.kind === kind && s.sym === sym && !s.test);
