@@ -424,8 +424,8 @@ async function cmdStrategy(chatId) {
     "• Zone = candle base kecil, lepas tu harga lari kuat (≥ 1.3× ATR dalam 1–3 candle). Zone mesti belum ditembus (close).",
     "• Tak boleh lawan trend kuat (struktur HH/HL + EMA50).",
     "• ⚡ <b>Scalping</b>: DIHENTIKAN 2 Dis (entry terus tanpa pengesahan, rugi dalam backtest dan live). Scalping guna SNR sahaja.",
-    "• 📈 <b>Intraday</b>: zone M15 + candle pengesahan M5 (engulfing, rejection atau CHoCH) + ruang ≥ 1.5R ke swing seterusnya. SL 30–200 pips.",
-    "• ⭐ <b>Swing</b>: zone H1, trend H4. SL 60–600 pips.",
+    "• 📈 <b>Intraday</b>: zone H1 + candle pengesahan M15 (engulfing, rejection atau CHoCH) + ruang ≥ 1.5R ke swing seterusnya. SL 30–200 pips.",
+    "• ⭐ <b>Swing</b>: trend D1, zone H4 + pengesahan H4. SL 60–600 pips.",
     "• Tanda bonus dalam signal: Sweep, CHoCH, BOS, Engulfing, Rejection, FVG, SNR.",
     "",
     "<b>6. SNR breakout · RBS / SBR</b>",
@@ -434,9 +434,9 @@ async function cmdStrategy(chatId) {
     "• Retest = harga datang balik ke level dalam 3 candle terakhir.",
     "• MSnR rule: kalau ada candle tutup balik tembus level → RBS/SBR gagal, tiada signal.",
     "• Entry = candle terakhir tutup menjauhi level. SL di belakang level / wick retest.",
-    `• ⚡ Scalping: ${tfs("Scalping")}, SL ${k("Scalping").min}–${k("Scalping").max} pips · M15/M5 +881, M12/M5 +844 pips (3 bulan)`,
-    `• 📈 Intraday: ${tfs("Intraday")}, SL ${k("Intraday").min}–${k("Intraday").max} pips · H1/M15 +706, M15/M5 +1328 pips (6 bulan)`,
-    `• ⭐ Swing: ${tfs("Swing")}, SL ${k("Swing").min}–${k("Swing").max} pips (D1 sampai 1500) · H4/H1 +215, D1/H1 +970 pips (17 bulan)`,
+    `• ⚡ Scalping: ${tfs("Scalping")}, SL ${k("Scalping").min}–${k("Scalping").max} pips · backtest M5/M1: 2 bulan −1019 pips ⚠️`,
+    `• 📈 Intraday: ${tfs("Intraday")}, SL ${k("Intraday").min}–${k("Intraday").max} pips · backtest H1/M15: 6 bulan +1314 pips`,
+    `• ⭐ Swing: ${tfs("Swing")}, SL ${k("Swing").min}–${k("Swing").max} pips (D1 sampai 1500) · backtest D1/H4: 17 bulan +257 pips`,
     "• Satu breakout = satu signal sahaja (Scalping dulu, lepas tu Intraday).",
     "",
     "<b>🎯 TP &amp; pengurusan</b>",
@@ -1217,8 +1217,10 @@ const SND = true;
 const SND_SCALP = false;
 const KX = {
   Scalping: { st: 60, zt: 15, ct: 5, min: 20, max: 100, life: 3, cool: 0.5, day: 5 }, // enters on the zone touch, see touchSetup
-  Intraday: { st: 60, zt: 15, ct: 5, min: 30, max: 200, life: 24, cool: 1, day: 3 },
-  Swing: { st: 240, zt: 60, ct: 60, min: 60, max: 600, life: 120, cool: 4, day: 2 },
+  // admin, 3 Dec 2026: Intraday M15-H1, Swing H4-D1 (was Intraday M15 zone + M5 confirm, Swing H4 trend + H1 zone).
+  // Backtest before the switch (MT5 gold): Intraday 6 months 43 trades +644 pips (old: 213, +3550); Swing 17 months 19 trades +2512 pips (old: 76, +7230).
+  Intraday: { st: 60, zt: 60, ct: 15, min: 30, max: 200, life: 24, cool: 1, day: 3 },
+  Swing: { st: 1440, zt: 240, ct: 240, min: 60, max: 600, life: 120, cool: 4, day: 2 },
 };
 const SM = { base: 0.7, imp: 1.3, age: 96, touch: 8, near: 0.5, look: 40, win: 24, pre: 4, buf: 0.25, rr: 1.5, snr: 2 };
 function smStruct(c) {
@@ -1303,6 +1305,7 @@ function sndCandles(sym, m1, m15, h1) {
   const H1 = join(h1, 60), by = { 5: done(group(g, 5), 5).filter((x) => x.t >= first).slice(-400), 15: join(m15, 15), 60: H1, 240: done(group(done(h1.slice(0, -1), 60).concat(H1.filter((x) => !h1.slice(0, -1).some((y) => y.t === x.t))), 240), 240).slice(-400) };
   // M12 from the M1 candles; D1 from the H1 candles, days starting 22:00 UTC (the gold session)
   by[12] = done(group(g, 12), 12).filter((x) => x.t >= first).slice(-400);
+  by[1] = done(g, 1).slice(-400); // M1 (Scalping SNR entries, 3 Dec 2026)
   by[30] = done(group(by[15], 30), 30); // Zone King zones (M30 from the M15 candles)
   const hAll = done(h1.slice(0, -1), 60).concat(H1.filter((x) => !h1.slice(0, -1).some((y) => y.t === x.t))), sh = 2 * 3600000;
   by[1440] = group(hAll.map((x) => ({ ...x, t: x.t + sh })), 1440).map((x) => ({ ...x, t: x.t - sh })).slice(0, -1); // the running day is not finished
@@ -1477,10 +1480,13 @@ const TFN = (m) => (m >= 1440 ? "D1" : m >= 240 ? "H4" : m >= 60 ? "H1" : "M" + 
 //   Scalping M15/M5 +881 pips and M12/M5 +844 pips in 3 months (M3/M1 entries and M10/M6 levels lost or were unstable)
 //   Intraday H1/M15 +706 pips and M15/M5 +1328 pips in 6 months (M20/M30 levels and H1/M5 lost)
 //   Swing H4/H1 +215 pips and D1/H1 (stop up to 1500 pips, 10 days) +970 pips in 17 months (H2/H3 levels lost, W1 never fired)
+// admin, 3 Dec 2026 ("switch anyway"): Scalping M1-M5, Intraday M15-H1, Swing H4-D1. Backtest before the switch (MT5 gold):
+//   Scalping M5/M1 2 months 182 trades TP1 31% -1019 pips (M15/M5: 44, -18); Intraday H1/M15 only 6 months 49 trades +1314 (both pairs: 203, +2287);
+//   Swing D1/H4 17 months 8 trades +257 (H4/H1 + D1/H1: 48, +1696). Old pairs: Scalping [15/5, 12/5], Intraday [60/15, 15/5], Swing [240/60, 1440/60].
 const SNRP = {
-  Scalping: [{ lt: 15, bt: 5 }, { lt: 12, bt: 5 }],
-  Intraday: [{ lt: 60, bt: 15 }, { lt: 15, bt: 5 }],
-  Swing: [{ lt: 240, bt: 60 }, { lt: 1440, bt: 60, max: 1500, life: 240 }],
+  Scalping: [{ lt: 5, bt: 1 }],
+  Intraday: [{ lt: 60, bt: 15 }],
+  Swing: [{ lt: 1440, bt: 240, max: 1500, life: 240 }],
 };
 async function snrScan(sym, G, all, kind) {
   const k = SNRK[kind], mine = all.filter((s) => s.setup === "SNR" && s.kind === kind && s.sym === sym && !s.test);
