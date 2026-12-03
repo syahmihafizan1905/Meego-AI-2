@@ -405,7 +405,7 @@ async function cmdStrategy(chatId) {
     "• Entry terus. SL 150 pips, TP 150 / 300 / 450 pips, tutup selepas 12 jam.",
     "• Backtest 17 bulan: 172 trade, TP1 56%, +31.3R. Cara video (candle 8–9 pagi) rugi −55R.",
     "",
-    "<b>4b. 🕗 8 AM break + retest</b> (baru, 27 Nov)",
+    "<b>4b. 🕗 8 AM break + retest</b> · DIHENTIKAN 3 Dis",
     "• Tanda high &amp; low candle H1 8–9 pagi. 9–10 pagi: candle M5 tutup tembus salah satu = break.",
     "• Limit order di level tu tunggu harga datang balik (retest). TP 100 pips, SL 60 pips. Batal kalau tak kena sebelum 10 pagi.",
     "• Backtest 17 bulan: 60 trade, menang 43%, +560 pips (6 bulan: +960 pips). Entry terus masa break: rugi.",
@@ -1164,6 +1164,8 @@ async function nineSetup(now = Date.now()) {
 // MT5 gold, 3 pips spread, entries 9-10 AM only: 17 months 60 trades, 43% win, +9.3R (+560 pips); last 6 months (M5) 88 trades, 44% win, +16R (+960 pips).
 //   (window to 12 PM: +1080 / +1180 pips)
 // Entering on the break itself (no retest) lost -4240 pips: most morning breaks are fake.
+// OFF (admin, 3 Dec 2026): live 30 Nov - 1 Dec 2 of 2 filled and hit SL in the same minute. Set EIGHT_ON = true to bring it back.
+const EIGHT_ON = false;
 const EIGHT = { tp: 100, sl: 60, zone: 20, until: 2, life: 12 }; // until: hours after 00:00 UTC (2 = 10 AM Malaysia)
 async function eightSetup(now = Date.now()) {
   const d = new Date(now), day = d.getUTCDay();
@@ -2587,7 +2589,7 @@ async function onDbEvent(ev) {
   }
   if (ev.event === "news") {
     await nineSetup().catch((e) => console.error("9:59 setup failed", e));
-    await eightSetup().catch((e) => console.error("8 AM break setup failed", e));
+    if (EIGHT_ON) await eightSetup().catch((e) => console.error("8 AM break setup failed", e));
     return newsAlert().catch((e) => console.error("news alert failed", e));
   }
   if (ev.event === "scan") {
