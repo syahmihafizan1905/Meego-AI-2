@@ -136,7 +136,7 @@ function entryZone(s) {
 }
 // Risk management reminder for customers (admin, 3 Dec 2026: replaces the "Lot for 1% risk" table)
 function lotGuide(s) {
-  return `🛡 <b>Always practice good risk management.</b> Trade a lot size you are comfortable losing, and never trade without a stop loss.`;
+  return `🛡 <b>Trade smart, protect your capital.</b> Always manage your risk: use a lot size you can afford to lose, always set a stop loss, and never chase or overtrade.`;
 }
 // live = current price (shown while the signal is running; the message is refreshed every 5 minutes)
 function signalText(s, title, live) {
