@@ -2723,6 +2723,10 @@ async function onDbEvent(ev) {
       return;
     }
     const label = `${s.trial ? "🧪 " : ""}${s.dir > 0 ? "BUY" : "SELL"}${s.order === "limit" ? " LIMIT" : ""} <b>${esc(s.sym)}</b>`;
+    // which setup and which type, for the TP / result messages (admin, 3 Dec 2026)
+    const setupName = s.setup === "SNR" ? "SNR BREAKOUT" : s.setup === "REJ" ? "SNR REJECTION" : s.setup === "QM" ? "QM REVERSAL" : s.setup === "CONT" ? "CONTINUATION"
+      : s.setup === "BRK8" ? "8 AM BREAK" : s.setup === "KING" ? "ZONE KING" : s.nine ? "9:59 AM" : s.news ? "NEWS" : /^Z\d/.test(String(s.zkey || "")) ? "S&amp;D" : "";
+    const who = `${s.dir > 0 ? "🟢 BUY" : "🔴 SELL"} <b>${esc(s.sym)}</b> · ${setupName ? setupName + " · " : ""}${esc(String(s.kind || "").toUpperCase())}${s.trial ? " 🧪" : ""}`;
     if (ev.op === "UPDATE" && old?.wait && !s.wait && s.status === "running") {
       const sig = { id: ev.record.id, ...s }, title = "✅ PR SOP · ENTRY NOW (dashboard ready)";
       for (const c of chats) { await sendLive(c, sig, title); await new Promise((r) => setTimeout(r, 60)); }
@@ -2741,14 +2745,17 @@ async function onDbEvent(ev) {
     }
     if (ev.op === "UPDATE" && old && s.status === "running" && s.tps && (s.tpHit || 0) > (old.tpHit || 0)) {
       const n = s.tpHit, p = pipsBetween(s.tps[n - 1], s.entry, s.sym);
-      await broadcast(chats, `✅ <b>TP${n} HIT</b> · ${label}\n${kindOf(s.kind).label} · <b>+${p} pips</b>\nClose 1/3 of the lot · move SL to <b>${n === 1 ? "entry (breakeven)" : "TP1"}</b> <code>${px(s.sl, s.sym)}</code>`);
+      await broadcast(chats, `🔥 <b>TP${n}/${s.tps.length} HIT WITH +${p} PIPS</b> ${"✅".repeat(n)}\n${who}\nClose 1/3 of the lot · move SL to <b>${n === 1 ? "entry (breakeven)" : "TP1"}</b> <code>${px(s.sl, s.sym)}</code>`);
       return refreshLive();
     }
     if (ev.op === "UPDATE" && old && old.status !== s.status && ["tp", "sl", "be", "closed"].includes(s.status)) {
       const p = sigPips(s);
       const head = s.tps ? resultLine(s).split(" · <b>")[0] + (s.status === "closed" ? " (time limit)" : "")
         : s.status === "tp" ? "✅ <b>HIT TP</b>" : s.status === "sl" ? "❌ <b>HIT SL</b>" : s.status === "closed" ? "⏹ <b>CLOSED</b> (time limit)" : "➖ <b>BREAKEVEN</b>";
-      await broadcast(chats, `${head} · ${label}\n${kindOf(s.kind).label} · <b>${p > 0 ? "+" : ""}${p} pips</b>${s.tps ? " (avg of 3 TPs)" : ""}`);
+      const all = s.tps && (s.tpHit || 0) >= s.tps.length, top = all ? pipsBetween(s.tps[s.tps.length - 1], s.entry, s.sym) : 0;
+      await broadcast(chats, all
+        ? `🏆 <b>TP${s.tps.length}/${s.tps.length} HIT WITH +${top} PIPS</b> ${"✅".repeat(s.tps.length)}\n${who}\nAll targets hit · average <b>+${p} pips</b> (3 TPs)`
+        : `${head}\n${who}\n<b>${p > 0 ? "+" : ""}${p} pips</b>${s.tps ? " (avg of 3 TPs)" : ""}`);
       return refreshLive(); // mark the earlier signal messages as closed
     }
     return;
