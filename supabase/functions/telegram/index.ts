@@ -1343,20 +1343,20 @@ async function sndReady(kind, G, price, used, sym) {
       await broadcast(await audience(kind, true), (inside ? [
         `🧪 ⏳ <b>S&amp;D READY · ${kind.toUpperCase()} ${dir > 0 ? "BUY" : "SELL"}</b> (admin only)`,
         "",
-        `Harga dah masuk ${zoneTxt}`,
-        `Harga sekarang: <code>${f(price)}</code>`,
+        `Price has entered the ${zoneTxt}`,
+        `Current price: <code>${f(price)}</code>`,
         "",
-        `⏳ Tunggu candle pengesahan ${tf(k.ct)} (engulfing / rejection / CHoCH).`,
-        `Bila confirm, bot hantar signal <b>INSTANT ENTRY</b> terus.`,
-        `❌ Batal kalau candle tutup ${dir > 0 ? "bawah" : "atas"} zone (${f(dir > 0 ? z.bot : z.top)}).`,
+        `⏳ Wait for a ${tf(k.ct)} confirmation candle (engulfing / rejection / CHoCH).`,
+        `Once confirmed, the bot sends the <b>INSTANT ENTRY</b> signal right away.`,
+        `❌ Cancelled if a candle closes ${dir > 0 ? "below" : "above"} the zone (${f(dir > 0 ? z.bot : z.top)}).`,
       ] : [
-        `🧪 👀 <b>S&amp;D · HARGA HAMPIR SAMPAI ZONE</b> (admin only)`,
-        `${kind.toUpperCase()} · kemungkinan <b>${dir > 0 ? "BUY" : "SELL"}</b>`,
+        `🧪 👀 <b>S&amp;D · PRICE APPROACHING ZONE</b> (admin only)`,
+        `${kind.toUpperCase()} · possible <b>${dir > 0 ? "BUY" : "SELL"}</b>`,
         "",
         `${zoneTxt}`,
-        `Harga sekarang: <code>${f(price)}</code> · lagi <b>${Math.round(gap / p)} pips</b> ke zone`,
+        `Current price: <code>${f(price)}</code> · <b>${Math.round(gap / p)} pips</b> to the zone`,
         "",
-        `Bersedia. Bot bagi ⏳ READY bila harga masuk zone, dan ✅ INSTANT ENTRY bila ada candle pengesahan ${tf(k.ct)}.`,
+        `Get ready. The bot sends ⏳ READY when price enters the zone, and ✅ INSTANT ENTRY on a ${tf(k.ct)} confirmation candle.`,
       ]).join(NL));
       return;
     }
