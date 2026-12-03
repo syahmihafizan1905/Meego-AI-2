@@ -134,13 +134,11 @@ function entryZone(s) {
   const [lo, hi] = [Math.min(s.entry, far), Math.max(s.entry, far)];
   return `Entry zone: <code>${px(lo, s.sym)}</code> – <code>${px(hi, s.sym)}</code> (${pipsBetween(hi, lo, s.sym)} pips)`;
 }
-// Lot size so one SL loses about 1% of the balance (gold: 0.01 lot = $0.10 per pip of 0.10)
+// Risk management reminder for customers (admin, 3 Dec 2026: replaces the "Lot for 1% risk" table)
 function lotGuide(s) {
-  if (!/^XAU/.test(s.sym)) return null;
   const riskPips = pipsBetween(s.entry, s.sl0 ?? s.sl, s.sym);
   if (!riskPips) return null;
-  const lot = (bal) => { const l = Math.floor((bal * 0.01) / (riskPips * 10) * 100) / 100; return l >= 0.01 ? l.toFixed(2) : "skip"; };
-  return `💰 Lot for 1% risk: $500 → <b>${lot(500)}</b> · $1k → <b>${lot(1000)}</b> · $5k → <b>${lot(5000)}</b> · $10k → <b>${lot(10000)}</b>`;
+  return `🛡 <b>Risk management:</b> risk only 1–2% of your balance per trade. Pick a lot size that fits this ${riskPips}-pip stop loss, and skip the trade if even the smallest lot risks too much.`;
 }
 // live = current price (shown while the signal is running; the message is refreshed every 5 minutes)
 function signalText(s, title, live) {
