@@ -136,9 +136,7 @@ function entryZone(s) {
 }
 // Risk management reminder for customers (admin, 3 Dec 2026: replaces the "Lot for 1% risk" table)
 function lotGuide(s) {
-  const riskPips = pipsBetween(s.entry, s.sl0 ?? s.sl, s.sym);
-  if (!riskPips) return null;
-  return `🛡 <b>Risk management:</b> risk only 1–2% of your balance per trade. Pick a lot size that fits this ${riskPips}-pip stop loss, and skip the trade if even the smallest lot risks too much.`;
+  return `🛡 <b>Always practice good risk management.</b> Trade a lot size you are comfortable losing, and never trade without a stop loss.`;
 }
 // live = current price (shown while the signal is running; the message is refreshed every 5 minutes)
 function signalText(s, title, live) {
