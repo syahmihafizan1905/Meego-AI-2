@@ -421,6 +421,7 @@ async function cmdStrategy(chatId) {
     "• Backtest 20 bulan: QM +9.7R (130 trade), Continuation +35.6R (203 trade).",
     "",
     "<b>5. S&amp;D zone (Supply &amp; Demand)</b>",
+    "• ⏳ READY: bila harga masuk zone, bot bagitahu dulu. Bila candle pengesahan tutup → signal INSTANT ENTRY.",
     "• Zone = candle base kecil, lepas tu harga lari kuat (≥ 1.3× ATR dalam 1–3 candle). Zone mesti belum ditembus (close).",
     "• Tak boleh lawan trend kuat (struktur HH/HL + EMA50).",
     "• ⚡ <b>Scalping</b>: DIHENTIKAN 2 Dis (entry terus tanpa pengesahan, rugi dalam backtest dan live). Scalping guna SNR sahaja.",
@@ -1308,6 +1309,43 @@ function sndCandles(sym, m1, m15, h1) {
   by[1440] = group(hAll.map((x) => ({ ...x, t: x.t + sh })), 1440).map((x) => ({ ...x, t: x.t - sh })).slice(0, -1); // the running day is not finished
   return (min) => by[min];
 }
+// S&D "get ready" alert (admin, 3 Dec 2026): price is inside a valid zone but the confirmation candle hasn't come yet.
+// Same zone rules as smc (fresh, not against a strong trend, not traded). Sent once per zone; the INSTANT ENTRY signal follows when it confirms.
+async function sndReady(kind, G, price, used, sym) {
+  const k = KX[kind], Z = G(k.zt), S = G(k.st);
+  if (!Z || Z.length < 60 || !S) return;
+  const a = atr(Z), strong = smStrong(S), cfg = await settings();
+  let sent = {}; try { sent = JSON.parse(cfg.snd_ready || "{}"); } catch { sent = {}; }
+  for (const dir of [1, -1]) {
+    if (strong === -dir) continue;
+    for (const z of smZones(Z, dir)) {
+      const key = "Z" + z.t + dir;
+      if ((z.f && z.fage > SM.touch) || used.has(key) || sent[key]) continue;
+      const inside = dir > 0 ? price <= z.top && price >= z.bot - SM.near * a : price >= z.bot && price <= z.top + SM.near * a;
+      if (!inside) continue;
+      // the checks smc can already do before the confirmation: stop size and room to the next opposite swing (>= 1.5R)
+      const sl = (dir > 0 ? z.bot : z.top) - dir * SM.buf * a, risk = Math.abs(price - sl), rp = risk / pip(sym);
+      if (rp < k.min || rp > k.max) continue;
+      const zp = pivots(Z.slice(-80), 3), opp = (dir > 0 ? zp.hi : zp.lo).map((x) => x.v).filter((v) => (v - price) * dir > 0).sort((x, y) => (x - y) * dir)[0];
+      if (opp !== undefined && Math.abs(opp - price) / risk < SM.rr) continue;
+      const now = Date.now(); sent[key] = now;
+      for (const kk of Object.keys(sent)) if (now - sent[kk] > 3 * 86400000) delete sent[kk];
+      await db.from("app_settings").upsert({ key: "snd_ready", value: JSON.stringify(sent) });
+      const tf = (m) => (m >= 60 ? "H" + m / 60 : "M" + m), d = digits(sym), f = (v) => v.toFixed(d);
+      await broadcast(await audience(kind, true), [
+        `🧪 ⏳ <b>S&amp;D READY · ${kind.toUpperCase()} ${dir > 0 ? "BUY" : "SELL"}</b> (admin only)`,
+        "",
+        `Harga dah masuk <b>${dir > 0 ? "DEMAND" : "SUPPLY"} zone ${tf(k.zt)}</b> <code>${f(z.bot)} – ${f(z.top)}</code>`,
+        `Harga sekarang: <code>${f(price)}</code>`,
+        "",
+        `⏳ Tunggu candle pengesahan ${tf(k.ct)} (engulfing / rejection / CHoCH).`,
+        `Bila confirm, bot hantar signal <b>INSTANT ENTRY</b> terus.`,
+        `❌ Batal kalau candle tutup ${dir > 0 ? "bawah" : "atas"} zone (${f(dir > 0 ? z.bot : z.top)}).`,
+      ].join(String.fromCharCode(10)));
+      return;
+    }
+  }
+}
 function sndSetup(kind, G, price, used) {
   const s = smc(kind, G, used);
   if (!s) return null;
@@ -1669,6 +1707,7 @@ async function autoScan() {
       const own = snd || (kind !== "Scalping" && /^XAU/.test(sym)), used = new Set(mine.map((x) => x.zkey).filter(Boolean));
       const touch = snd && kind === "Scalping"; // already priced at the live price
       const s = touch ? await scalpTouch(sym, sndG, price, used) : snd ? sndSetup(kind, sndG, price, used) : !own ? findSetup(kind, d, price, relaxDrop(kind, quiet)) : kind === "Intraday" ? intradaySetup(ix, price, used) : swingSetup(d.h1, h1.length ? h1[h1.length - 1].t : 0, price, used);
+      if (!s && snd && !touch) await sndReady(kind, sndG, price, used, sym).catch((e) => console.error("S&D ready failed", e)); // in a zone, no confirmation yet
       if (!s || !(touch || (await reprice(s, sym)))) continue;
       const nowPips = Math.abs(s.entry - s.sl) / pip(sym);
       if (snd && nowPips < (KX[kind]?.min ?? 0)) continue;
