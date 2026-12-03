@@ -1590,8 +1590,8 @@ function snrBounce(H, M, used, k) {
 }
 // Backtest (MT5 gold, 3 pips spread, the kind's own TPs): Scalping M5|M3 (room 1.5) 2 months 105 trades TP1 46% +1014 pips;
 // Swing H4 17 months 13 trades TP1 46% +485 pips (D1 never fired; room / 3 touches / trend filters were worse);
-// Intraday H1|M15 6 months 60 trades TP1 22% -2036 pips (every filter and 1R/2R/3R TPs still lost) -> Intraday OFF until the admin says so.
-const REJ_ON = { Scalping: true, Intraday: false, Swing: true };
+// Intraday H1|M15 6 months 60 trades TP1 22% -2036 pips (every filter and 1R/2R/3R TPs still lost) -> was OFF; the admin turned it on.
+const REJ_ON = { Scalping: true, Intraday: true, Swing: true }; // Intraday turned on by the admin (3 Dec 2026) despite the backtest
 const REJP = { Scalping: [{ lt: 5, bt: 5 }, { lt: 3, bt: 3 }], Intraday: [{ lt: 60, bt: 60 }, { lt: 15, bt: 15 }], Swing: [{ lt: 1440, bt: 1440, max: 1500, life: 240 }, { lt: 240, bt: 240 }] };
 async function rejScan(sym, G, all, kind) {
   if (!REJ_ON[kind]) return;
