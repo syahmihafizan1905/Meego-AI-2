@@ -2319,8 +2319,8 @@ function chartSvg(o) {
   const vals = candles.flatMap((x) => [x.h, x.l]).concat([entry, sl], tps.length ? [tps[0]] : [], zone || []);
   let hi = Math.max(...vals), lo = Math.min(...vals); const pad = (hi - lo) * 0.06 || 1; hi += pad; lo -= pad;
   const RB = ribbon ? 14 : 0;
-  // SNR: 30 empty slots on the right for the level's new role
-  const pw = W - L - R, ph = H - T - B - RB, step = pw / Math.max(n + (snr ? 30 : 0), 1), y = (v) => T + ((hi - v) / (hi - lo)) * ph, x = (i) => L + i * step + step / 2;
+  // empty space on the right (admin: room to see what happens next): 20 slots, SNR 30 for the level's new role
+  const pw = W - L - R, ph = H - T - B - RB, step = pw / Math.max(n + (snr ? 30 : 20), 1), y = (v) => T + ((hi - v) / (hi - lo)) * ph, x = (i) => L + i * step + step / 2;
   const f = (v) => Number(v).toFixed(digits), esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
   const my = (t) => new Date(t + 8 * 3600000), hm = (t) => my(t).toISOString().slice(11, 16), dm = (t) => my(t).toISOString().slice(5, 10).split("-").reverse().join("/");
   let s = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="DejaVu Sans"><rect width="${W}" height="${H}" fill="${C.bg}"/>`;
