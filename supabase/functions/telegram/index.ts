@@ -430,12 +430,12 @@ async function cmdStrategy(chatId) {
     "• Tanda bonus dalam signal: Sweep, CHoCH, BOS, Engulfing, Rejection, FVG, SNR.",
     "",
     "<b>6. SNR breakout · RBS / SBR</b>",
-    "• Level = sekurang-kurangnya 2 swing high/low yang dekat sama (dalam 0.3× ATR). Scalping: 3 sentuhan.",
+    "• Level = sekurang-kurangnya 2 swing high/low yang dekat sama (dalam 0.3× ATR).",
     "• Breakout = candle kuat (badan ≥ 50%) tutup tembus level yang harga hormat sebelum ni.",
     "• Retest = harga datang balik ke level dalam 3 candle terakhir.",
     "• MSnR rule: kalau ada candle tutup balik tembus level → RBS/SBR gagal, tiada signal.",
     "• Entry = candle terakhir tutup menjauhi level. SL di belakang level / wick retest.",
-    `• ⚡ Scalping: ${tfs("Scalping")}, SL ${k("Scalping").min}–${k("Scalping").max} pips · backtest M5/M1: 2 bulan −1019 pips ⚠️`,
+    `• ⚡ Scalping: ${tfs("Scalping")}, SL ${k("Scalping").min}–${k("Scalping").max} pips · backtest M5/M5: 2 bulan +274 pips`,
     `• 📈 Intraday: ${tfs("Intraday")}, SL ${k("Intraday").min}–${k("Intraday").max} pips · backtest H1/M15: 6 bulan +1314 pips`,
     `• ⭐ Swing: ${tfs("Swing")}, SL ${k("Swing").min}–${k("Swing").max} pips (D1 sampai 1500) · backtest D1/H4: 17 bulan +257 pips`,
     "• Satu breakout = satu signal sahaja (Scalping dulu, lepas tu Intraday).",
@@ -1421,8 +1421,7 @@ async function scalpTouch(sym, G, price, used) {
 const SNRB = { look: 160, piv: 3, tol: 0.3, touches: 2, clean: 24, body: 0.5, full: 0.7, beyond: 0.1, win: 16, near: 0.2, back: 0, far: 0.6, buf: 0.25 };
 // lt: level timeframe, bt: break timeframe (minutes); min/max: stop in pips; open/cool(h)/day: limits; life: hours
 const SNRK = {
-  // touches 3 (admin, 3 Dec 2026: quality setups only): M5/M1 2 months -1019 pips (182 trades, TP1 31%) -> -133 pips (98 trades, TP1 36%)
-  Scalping: { lt: 15, bt: 5, clean: 36, min: 20, max: 100, open: 1, cool: 0.5, day: 5, life: 3, touches: 3 },
+  Scalping: { lt: 15, bt: 5, clean: 36, min: 20, max: 100, open: 1, cool: 0.5, day: 5, life: 3 },
   Intraday: { lt: 60, bt: 15, min: 30, max: 150, open: 1, cool: 1, day: 3, life: 24 },
   Swing: { lt: 240, bt: 60, min: 60, max: 300, open: 1, cool: 4, day: 2, life: 120 },
 };
@@ -1489,7 +1488,9 @@ const TFN = (m) => (m >= 1440 ? "D1" : m >= 240 ? "H4" : m >= 60 ? "H1" : "M" + 
 //   Scalping M5/M1 2 months 182 trades TP1 31% -1019 pips (M15/M5: 44, -18); Intraday H1/M15 only 6 months 49 trades +1314 (both pairs: 203, +2287);
 //   Swing D1/H4 17 months 8 trades +257 (H4/H1 + D1/H1: 48, +1696). Old pairs: Scalping [15/5, 12/5], Intraday [60/15, 15/5], Swing [240/60, 1440/60].
 const SNRP = {
-  Scalping: [{ lt: 5, bt: 1 }],
+  // Scalping M3-M5 only (admin, 3 Dec 2026). 2 months, M1 fills: M5 level / M5 entry 37 trades TP1 51% +274 pips (best);
+  //   M5/M3 91 trades +43; M5/M1 3 touches 98 trades -133; M5/M1 182 trades -1019; M15/M5 44 trades -18; M5/M5 + M5/M3 together -104.
+  Scalping: [{ lt: 5, bt: 5 }],
   Intraday: [{ lt: 60, bt: 15 }],
   Swing: [{ lt: 1440, bt: 240, max: 1500, life: 240 }],
 };
