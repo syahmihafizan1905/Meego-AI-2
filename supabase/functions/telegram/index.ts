@@ -421,7 +421,6 @@ async function cmdStrategy(chatId) {
     "• Backtest 20 bulan: QM +9.7R (130 trade), Continuation +35.6R (203 trade).",
     "",
     "<b>5. S&amp;D zone (Supply &amp; Demand)</b>",
-    "• 👀 Hampir sampai zone → ⏳ READY bila masuk zone → ✅ INSTANT ENTRY bila candle pengesahan tutup.",
     "• Zone = candle base kecil, lepas tu harga lari kuat (≥ 1.3× ATR dalam 1–3 candle). Zone mesti belum ditembus (close).",
     "• Tak boleh lawan trend kuat (struktur HH/HL + EMA50).",
     "• ⚡ <b>Scalping</b>: DIHENTIKAN 2 Dis (entry terus tanpa pengesahan, rugi dalam backtest dan live). Scalping guna SNR sahaja.",
@@ -1315,6 +1314,7 @@ function sndCandles(sym, m1, m15, h1) {
 //   ⏳ READY: price is inside the zone, waiting for the confirmation candle
 // Each once per zone; the INSTANT ENTRY signal follows when the confirmation candle closes.
 const SND_NEAR = 1.0;
+const SND_READY_ON = false; // admin, 3 Dec 2026: "buang jelaa ready tu" -> approaching + READY alerts off (set true to bring them back)
 async function sndReady(kind, G, price, used, sym) {
   const k = KX[kind], Z = G(k.zt), S = G(k.st);
   if (!Z || Z.length < 60 || !S) return;
@@ -1723,7 +1723,7 @@ async function autoScan() {
       const own = snd || (kind !== "Scalping" && /^XAU/.test(sym)), used = new Set(mine.map((x) => x.zkey).filter(Boolean));
       const touch = snd && kind === "Scalping"; // already priced at the live price
       const s = touch ? await scalpTouch(sym, sndG, price, used) : snd ? sndSetup(kind, sndG, price, used) : !own ? findSetup(kind, d, price, relaxDrop(kind, quiet)) : kind === "Intraday" ? intradaySetup(ix, price, used) : swingSetup(d.h1, h1.length ? h1[h1.length - 1].t : 0, price, used);
-      if (!s && snd && !touch) await sndReady(kind, sndG, price, used, sym).catch((e) => console.error("S&D ready failed", e)); // in a zone, no confirmation yet
+      if (SND_READY_ON && !s && snd && !touch) await sndReady(kind, sndG, price, used, sym).catch((e) => console.error("S&D ready failed", e)); // in a zone, no confirmation yet
       if (!s || !(touch || (await reprice(s, sym)))) continue;
       const nowPips = Math.abs(s.entry - s.sl) / pip(sym);
       if (snd && nowPips < (KX[kind]?.min ?? 0)) continue;
