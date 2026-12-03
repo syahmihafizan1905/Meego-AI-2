@@ -421,7 +421,7 @@ async function cmdStrategy(chatId) {
     "• Backtest 20 bulan: QM +9.7R (130 trade), Continuation +35.6R (203 trade).",
     "",
     "<b>5. S&amp;D zone (Supply &amp; Demand)</b>",
-    "• ⏳ READY: bila harga masuk zone, bot bagitahu dulu. Bila candle pengesahan tutup → signal INSTANT ENTRY.",
+    "• 👀 Hampir sampai zone → ⏳ READY bila masuk zone → ✅ INSTANT ENTRY bila candle pengesahan tutup.",
     "• Zone = candle base kecil, lepas tu harga lari kuat (≥ 1.3× ATR dalam 1–3 candle). Zone mesti belum ditembus (close).",
     "• Tak boleh lawan trend kuat (struktur HH/HL + EMA50).",
     "• ⚡ <b>Scalping</b>: DIHENTIKAN 2 Dis (entry terus tanpa pengesahan, rugi dalam backtest dan live). Scalping guna SNR sahaja.",
@@ -1309,39 +1309,55 @@ function sndCandles(sym, m1, m15, h1) {
   by[1440] = group(hAll.map((x) => ({ ...x, t: x.t + sh })), 1440).map((x) => ({ ...x, t: x.t - sh })).slice(0, -1); // the running day is not finished
   return (min) => by[min];
 }
-// S&D "get ready" alert (admin, 3 Dec 2026): price is inside a valid zone but the confirmation candle hasn't come yet.
-// Same zone rules as smc (fresh, not against a strong trend, not traded). Sent once per zone; the INSTANT ENTRY signal follows when it confirms.
+// S&D alerts before the signal (admin, 3 Dec 2026), for zones that pass the smc rules (fresh, not against a strong trend, not traded,
+// stop size within limits, room >= 1.5R to the next opposite swing):
+//   👀 APPROACHING: price is close to the zone (within SND_NEAR x ATR of its edge) but not in it yet
+//   ⏳ READY: price is inside the zone, waiting for the confirmation candle
+// Each once per zone; the INSTANT ENTRY signal follows when the confirmation candle closes.
+const SND_NEAR = 1.0;
 async function sndReady(kind, G, price, used, sym) {
   const k = KX[kind], Z = G(k.zt), S = G(k.st);
   if (!Z || Z.length < 60 || !S) return;
   const a = atr(Z), strong = smStrong(S), cfg = await settings();
   let sent = {}; try { sent = JSON.parse(cfg.snd_ready || "{}"); } catch { sent = {}; }
+  const tf = (m) => (m >= 60 ? "H" + m / 60 : "M" + m), d = digits(sym), f = (v) => v.toFixed(d), p = pip(sym), NL = String.fromCharCode(10);
   for (const dir of [1, -1]) {
     if (strong === -dir) continue;
     for (const z of smZones(Z, dir)) {
       const key = "Z" + z.t + dir;
       if ((z.f && z.fage > SM.touch) || used.has(key) || sent[key]) continue;
+      const edge = dir > 0 ? z.top : z.bot, gap = (price - edge) * dir; // > 0: still outside, on the near side
       const inside = dir > 0 ? price <= z.top && price >= z.bot - SM.near * a : price >= z.bot && price <= z.top + SM.near * a;
-      if (!inside) continue;
-      // the checks smc can already do before the confirmation: stop size and room to the next opposite swing (>= 1.5R)
-      const sl = (dir > 0 ? z.bot : z.top) - dir * SM.buf * a, risk = Math.abs(price - sl), rp = risk / pip(sym);
+      const near = gap > 0 && gap <= SND_NEAR * a;
+      if (!inside && !near) continue;
+      if (near && sent[key + "n"]) continue;
+      // the checks smc can already do before the confirmation (stop and room measured from the zone edge)
+      const at = inside ? price : edge, sl = (dir > 0 ? z.bot : z.top) - dir * SM.buf * a, risk = Math.abs(at - sl), rp = risk / p;
       if (rp < k.min || rp > k.max) continue;
-      const zp = pivots(Z.slice(-80), 3), opp = (dir > 0 ? zp.hi : zp.lo).map((x) => x.v).filter((v) => (v - price) * dir > 0).sort((x, y) => (x - y) * dir)[0];
-      if (opp !== undefined && Math.abs(opp - price) / risk < SM.rr) continue;
-      const now = Date.now(); sent[key] = now;
+      const zp = pivots(Z.slice(-80), 3), opp = (dir > 0 ? zp.hi : zp.lo).map((x) => x.v).filter((v) => (v - at) * dir > 0).sort((x, y) => (x - y) * dir)[0];
+      if (opp !== undefined && Math.abs(opp - at) / risk < SM.rr) continue;
+      const now = Date.now(); sent[inside ? key : key + "n"] = now;
       for (const kk of Object.keys(sent)) if (now - sent[kk] > 3 * 86400000) delete sent[kk];
       await db.from("app_settings").upsert({ key: "snd_ready", value: JSON.stringify(sent) });
-      const tf = (m) => (m >= 60 ? "H" + m / 60 : "M" + m), d = digits(sym), f = (v) => v.toFixed(d);
-      await broadcast(await audience(kind, true), [
+      const zoneTxt = `<b>${dir > 0 ? "DEMAND" : "SUPPLY"} zone ${tf(k.zt)}</b> <code>${f(z.bot)} – ${f(z.top)}</code>`;
+      await broadcast(await audience(kind, true), (inside ? [
         `🧪 ⏳ <b>S&amp;D READY · ${kind.toUpperCase()} ${dir > 0 ? "BUY" : "SELL"}</b> (admin only)`,
         "",
-        `Harga dah masuk <b>${dir > 0 ? "DEMAND" : "SUPPLY"} zone ${tf(k.zt)}</b> <code>${f(z.bot)} – ${f(z.top)}</code>`,
+        `Harga dah masuk ${zoneTxt}`,
         `Harga sekarang: <code>${f(price)}</code>`,
         "",
         `⏳ Tunggu candle pengesahan ${tf(k.ct)} (engulfing / rejection / CHoCH).`,
         `Bila confirm, bot hantar signal <b>INSTANT ENTRY</b> terus.`,
         `❌ Batal kalau candle tutup ${dir > 0 ? "bawah" : "atas"} zone (${f(dir > 0 ? z.bot : z.top)}).`,
-      ].join(String.fromCharCode(10)));
+      ] : [
+        `🧪 👀 <b>S&amp;D · HARGA HAMPIR SAMPAI ZONE</b> (admin only)`,
+        `${kind.toUpperCase()} · kemungkinan <b>${dir > 0 ? "BUY" : "SELL"}</b>`,
+        "",
+        `${zoneTxt}`,
+        `Harga sekarang: <code>${f(price)}</code> · lagi <b>${Math.round(gap / p)} pips</b> ke zone`,
+        "",
+        `Bersedia. Bot bagi ⏳ READY bila harga masuk zone, dan ✅ INSTANT ENTRY bila ada candle pengesahan ${tf(k.ct)}.`,
+      ]).join(NL));
       return;
     }
   }
