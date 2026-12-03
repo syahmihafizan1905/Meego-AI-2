@@ -426,11 +426,12 @@ async function cmdStrategy(chatId) {
     "• ⚡ <b>Scalping</b>: DIHENTIKAN 2 Dis (entry terus tanpa pengesahan, rugi dalam backtest dan live). Scalping guna SNR sahaja.",
     "• 📈 <b>Intraday</b>: zone + candle pengesahan dalam timeframe sama, M15 atau H1 (engulfing, rejection atau CHoCH) + ruang ≥ 1.5R ke swing seterusnya. SL 30–200 pips.",
     "• ⭐ <b>Swing</b>: zone + pengesahan dalam timeframe sama, H4 atau D1 (trend D1). SL 60–600 pips.",
-    "• ✅ Kualiti: Intraday perlu sekurang-kurangnya 2 tanda pengesahan (Sweep, CHoCH, BOS, Engulfing, Rejection, FVG, SNR).",
+    "• ✅ Kualiti: Intraday perlu sekurang-kurangnya 3 tanda pengesahan (Sweep, CHoCH, BOS, Engulfing, Rejection, FVG, SNR).",
     "• Tanda bonus dalam signal: Sweep, CHoCH, BOS, Engulfing, Rejection, FVG, SNR.",
     "",
     "<b>6. SNR breakout · RBS / SBR</b>",
     "• Level = sekurang-kurangnya 2 swing high/low yang dekat sama (dalam 0.3× ATR).",
+    "• ✅ Kualiti (Scalping &amp; Intraday): level lawan seterusnya mesti ≥ 1.5× SL jauh, supaya TP ada ruang.",
     "• Breakout = candle kuat (badan ≥ 50%) tutup tembus level yang harga hormat sebelum ni.",
     "• Retest = harga datang balik ke level dalam 3 candle terakhir.",
     "• MSnR rule: kalau ada candle tutup balik tembus level → RBS/SBR gagal, tiada signal.",
@@ -1383,7 +1384,9 @@ function sndOne(kind, G, used, kk) {
   if (!s) return null;
   // quality only (admin, 3 Dec 2026): Intraday needs 2+ confirmations (Sweep / CHoCH / BOS / Engulfing / Rejection / FVG / SNR).
   // H1 zone + M15 confirm, 6 months: 43 trades TP1 53% +644 pips -> 42 trades TP1 55% +795 pips. Swing: no change in the test, not applied.
-  if (kind === "Intraday" && (s.opt || []).length < 2) return null;
+  // 3+ since 3 Dec 2026 (each timeframe on its own): Intraday H1|M15 6 months 2+ = 98 trades -149 pips, 3+ = 81 trades TP1 48% +1449 pips.
+  // Swing 3+: 14 trades +1307 vs 19 trades +2512 without, not applied.
+  if (kind === "Intraday" && (s.opt || []).length < 3) return null;
   const tf = (x) => (x >= 1440 ? "D1" : x >= 240 ? "H4" : x >= 60 ? "H1" : "M" + x), k = { ...KX[kind], ...kk };
   return { dir: s.dir, entry: s.entry, sl: s.sl, zkey: s.key, zone: [Number(s.z.bot.toFixed(2)), Number(s.z.top.toFixed(2))], order: "instant", ...(kind === "Swing" ? { life: k.life } : {}),
     note: `🤖 MEEGO AI · ${s.dir > 0 ? "Demand" : "Supply"} zone ${tf(k.zt)} ${s.z.bot.toFixed(2)} - ${s.z.top.toFixed(2)} · ${s.opt.join(" + ")}` };
@@ -1433,8 +1436,10 @@ async function scalpTouch(sym, G, price, used) {
 const SNRB = { look: 160, piv: 3, tol: 0.3, touches: 2, clean: 24, body: 0.5, full: 0.7, beyond: 0.1, win: 16, near: 0.2, back: 0, far: 0.6, buf: 0.25 };
 // lt: level timeframe, bt: break timeframe (minutes); min/max: stop in pips; open/cool(h)/day: limits; life: hours
 const SNRK = {
-  Scalping: { lt: 15, bt: 5, clean: 36, min: 20, max: 100, open: 1, cool: 0.5, day: 5, life: 3 },
-  Intraday: { lt: 60, bt: 15, min: 30, max: 150, open: 1, cool: 1, day: 3, life: 24 },
+  // room 1.5 (admin, 3 Dec 2026: quality on every timeframe): Scalping M5|M3 2 months +47 -> +644 pips (91 -> 60 trades, TP1 41% -> 50%);
+  // Intraday H1|M15 6 months +310 -> +421 (M15 alone +677 -> +947). Swing: worse with it (5 trades -347), not applied. 3 touches / trend filters were worse everywhere.
+  Scalping: { lt: 15, bt: 5, clean: 36, min: 20, max: 100, open: 1, cool: 0.5, day: 5, life: 3, room: 1.5 },
+  Intraday: { lt: 60, bt: 15, min: 30, max: 150, open: 1, cool: 1, day: 3, life: 24, room: 1.5 },
   Swing: { lt: 240, bt: 60, min: 60, max: 300, open: 1, cool: 4, day: 2, life: 120 },
 };
 function snrLevels(H, P = SNRB) {
@@ -1486,6 +1491,10 @@ function snrBreak(H, M, used, k) {
       const ext = dir > 0 ? Math.min(...after.slice(r).map((x) => x.l)) : Math.max(...after.slice(r).map((x) => x.h));
       const sl = (dir > 0 ? Math.min(ext, lv.v) : Math.max(ext, lv.v)) - dir * P.buf * a, risk = Math.abs(L.c - sl), rp = risk / pip("XAUUSD");
       if (rp < P.min || rp > P.max) continue;
+      if (P.room) { // quality (admin, 3 Dec 2026): the next opposite level must be at least `room` x the stop away, so TP1 has space
+        const opp = levels.map((l) => l.v).filter((v) => (v - L.c) * dir > 0.05 * risk).sort((u, w) => (u - w) * dir)[0];
+        if (opp !== undefined && Math.abs(opp - L.c) < P.room * risk) continue;
+      }
       if (!best || lv.n > best.lv.n) best = { dir, key, entry: L.c, sl, lv, a, bt: M[b].t, rt: after[r].t };
     }
   }
