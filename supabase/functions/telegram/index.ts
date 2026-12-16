@@ -1504,12 +1504,15 @@ async function scalpTouch(sym, G, price, used) {
 //   Full MSnR levels (every A/V close level) were tested too and were worse: Scalping +7.4R, Intraday +7.9R.
 const SNRB = { look: 160, piv: 3, tol: 0.3, touches: 2, clean: 24, body: 0.5, full: 0.7, beyond: 0.1, win: 16, near: 0.2, back: 0, far: 0.6, buf: 0.25 };
 // lt: level timeframe, bt: break timeframe (minutes); min/max: stop in pips; open/cool(h)/day: limits; life: hours
+// away / win (admin, 16 Dec 2026: "breakout, biar price jalan dulu, bila sampai balik kat SNR baru signal"): run at least `away` x ATR from the level,
+// then come back within `win` candles. MT5 gold, each timeframe alone, before -> after: M3 10 months 184 trades -210 pips -> 128 +308; M5 12 months 168 -906 -> 89 -309;
+// M15 12 months 76 +116 -> 38 +687; H1 23 months 19 +208 -> 8 -92; H4 28 months 22 +415 -> 10 -225; D1 6 -867 -> 3 +643.
 const SNRK = {
   // room 1.5 (admin, 3 Dec 2026: quality on every timeframe): Scalping M5|M3 2 months +47 -> +644 pips (91 -> 60 trades, TP1 41% -> 50%);
   // Intraday H1|M15 6 months +310 -> +421 (M15 alone +677 -> +947). Swing: worse with it (5 trades -347), not applied. 3 touches / trend filters were worse everywhere.
-  Scalping: { lt: 15, bt: 5, clean: 36, min: 20, max: 100, open: 1, cool: 0.5, day: 5, life: 3, room: 1.5 },
-  Intraday: { lt: 60, bt: 15, min: 30, max: 150, open: 1, cool: 1, day: 3, life: 24, room: 1.5 },
-  Swing: { lt: 240, bt: 60, min: 60, max: 300, open: 1, cool: 4, day: 2, life: 120 },
+  Scalping: { lt: 15, bt: 5, clean: 36, min: 20, max: 100, open: 1, cool: 0.5, day: 5, life: 3, room: 1.5, away: 1, win: 30 },
+  Intraday: { lt: 60, bt: 15, min: 30, max: 150, open: 1, cool: 1, day: 3, life: 24, room: 1.5, away: 1.5, win: 30 },
+  Swing: { lt: 240, bt: 60, min: 60, max: 300, open: 1, cool: 4, day: 2, life: 120, away: 1.5, win: 30 },
 };
 function snrLevels(H, P = SNRB) {
   const x = H.slice(-P.look), a = atr(x), p = pivots(x, P.piv), pts = p.hi.concat(p.lo).map((q) => ({ v: q.v, t: x[q.i].t })).sort((u, w) => u.v - w.v), out = [];
@@ -1548,14 +1551,17 @@ function snrBreak(H, M, used, k) {
       if (used.has(key)) continue;
       const after = M.slice(be + 1);
       if (after.some((x) => (x.c - lv.v) * dir < -P.back * a)) continue; // MSnR: a candle closed back through it = failed RBS/SBR (QM), no trade
-      // the retest: came back to the level after the break (in the last 3 candles), and the last candle closes away from it
-      const r = after.findIndex((x) => (dir > 0 ? x.l : x.h) * dir <= (lv.v + dir * P.near * a) * dir);
-      if (r < 0 || after.length - r > 3) continue;
-      // price first ran away from the level (at least `away` x ATR, `gap` candles after the break) and then came back to it
-      if (P.away || P.gap) {
-        const run = M.slice(b, be + 1).concat(after.slice(0, r)), far = Math.max(...run.map((x) => (dir > 0 ? x.h - lv.v : lv.v - x.l)));
-        if (far < (P.away || 0) * a || r < (P.gap || 0)) continue;
+      // admin, 16 Dec 2026: after the breakout price has to run away from the level first (`away` x ATR, counted from the break candle on);
+      // only a touch AFTER that run is the retest (touches while price still sticks to the level do not count)
+      let ran = P.away ? -2 : -1;
+      if (P.away) {
+        for (let i = b; i < n && ran === -2; i++) if ((dir > 0 ? M[i].h - lv.v : lv.v - M[i].l) >= P.away * a) ran = Math.max(-1, i - be - 1);
+        if (ran === -2) continue;
       }
+      // the retest: came back to the level (in the last 3 candles), and the last candle closes away from it
+      const r = after.findIndex((x, i) => i > ran && i >= (P.gap || 0) && (dir > 0 ? x.l : x.h) * dir <= (lv.v + dir * P.near * a) * dir);
+      if (r < 0 || after.length - r > 3) continue;
+      const run = Math.max(...M.slice(b, be + 1 + r).map((x) => (dir > 0 ? x.h - lv.v : lv.v - x.l))); // how far it went before coming back
       if ((L.c - L.o) * dir <= 0 || (L.c - lv.v) * dir <= 0 || (L.c - lv.v) * dir > P.far * a) continue;
       const ext = dir > 0 ? Math.min(...after.slice(r).map((x) => x.l)) : Math.max(...after.slice(r).map((x) => x.h));
       const sl = (dir > 0 ? Math.min(ext, lv.v) : Math.max(ext, lv.v)) - dir * P.buf * a, risk = Math.abs(L.c - sl), rp = risk / pip("XAUUSD");
@@ -1564,7 +1570,7 @@ function snrBreak(H, M, used, k) {
         const opp = levels.map((l) => l.v).filter((v) => (v - L.c) * dir > 0.05 * risk).sort((u, w) => (u - w) * dir)[0];
         if (opp !== undefined && Math.abs(opp - L.c) < P.room * risk) continue;
       }
-      if (!best || lv.n > best.lv.n) best = { dir, key, entry: L.c, sl, lv, a, bt: M[b].t, rt: after[r].t };
+      if (!best || lv.n > best.lv.n) best = { dir, key, entry: L.c, sl, lv, a, bt: M[b].t, rt: after[r].t, run };
     }
   }
   return best;
@@ -1605,7 +1611,7 @@ async function snrScan(sym, G, all, kind) {
   // the broken level (now support for a BUY, resistance for a SELL) and the other levels, for the chart and the EA
   const lvls = snrLevels(G(kk.lt), { ...SNRB, ...kk }).levels.map((l) => [Number(l.v.toFixed(d)), l.n]);
   const s = { dir: b.dir, entry: b.entry, sl: b.sl, zkey: b.key, zone: [Number(lo.toFixed(2)), Number(hi.toFixed(2))], order: "instant", setup: "SNR", life: kk.life, level: Number(b.lv.v.toFixed(d)), levels: lvls, lvFrom: b.lv.first, bt: b.bt, rt: b.rt,
-    note: `🤖 MEEGO AI · SNR breakout + retest · ${TFN(kk.lt)} ${b.dir > 0 ? "resistance" : "support"} ${b.lv.v.toFixed(2)} (${b.lv.n} touches) broken on ${TFN(kk.bt)}, price came back to retest it and holds → ${b.dir > 0 ? "RBS" : "SBR"}` };
+    note: `🤖 MEEGO AI · SNR breakout + retest · ${TFN(kk.lt)} ${b.dir > 0 ? "resistance" : "support"} ${b.lv.v.toFixed(2)} (${b.lv.n} touches) broken on ${TFN(kk.bt)}, price ran ${Math.round(b.run / pip(sym))} pips away, then came back to retest it and holds → ${b.dir > 0 ? "RBS" : "SBR"}` };
   if (!(await reprice(s, sym))) return;
   const rp = Math.abs(s.entry - s.sl) / pip(sym);
   if (rp < kk.min || rp > kk.max) return;
