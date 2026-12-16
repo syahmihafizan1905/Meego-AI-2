@@ -2652,116 +2652,101 @@ async function cmdAdmin(chatId, a, text) {
   return send(chatId, "Unknown admin command. Send /admin for the list.");
 }
 
-/* ---------- signal chart picture: candles, zone, entry, SL, TPs ---------- */
-// Signal chart as SVG: candles, zone, entry, SL, TPs (Malaysia time)
-// Signal chart as SVG: candles, zone, entry, SL, TPs (Malaysia time)
+/* ---------- chart pictures in the look of the admin's MT5 (16 Dec 2026): black, no grid, 140 candles, names in the empty space on the right ---------- */
+const CHART_N = 140;
+// The frame, axes and candles. Lines and zones are collected first, so their names and price tags never cover each other
+function mtChart(candles, { title, sub, color, digits = 2, must = [], want = [], space = 30 }) {
+  const W = 1280, H = 760, L = 12, R = 128, T = 78, B = 44, n = candles.length, X2 = W - R;
+  const K = { bg: "#000000", frame: "#8a8f99", text: "#e6e8ee", mut: "#a4a9b3", up: "#26a69a", dn: "#ef5350", red: "#ff4d4d", blue: "#3d9bff" };
+  let hi = Math.max(...candles.map((c) => c.h), ...must), lo = Math.min(...candles.map((c) => c.l), ...must);
+  const full = (hi - lo) * 1.45; // prices that are nice to have (far TPs) only while the candles stay readable
+  for (const v of want) if (Math.max(hi, v) - Math.min(lo, v) <= full) { hi = Math.max(hi, v); lo = Math.min(lo, v); }
+  const pad = (hi - lo) * 0.07 || 1; hi += pad; lo -= pad;
+  const step = (X2 - L) / (n + space), y = (v) => +(T + ((hi - v) / (hi - lo)) * (H - T - B)).toFixed(1), x = (i) => +(L + i * step + step / 2).toFixed(1);
+  const f = (v) => Number(v).toFixed(digits), esc = (t) => String(t).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+  const text = (a, b, size, col, t, more = "") => `<text x="${a}" y="${b}" font-size="${size}" fill="${col}" ${more}>${esc(t)}</text>`;
+  const halo = `stroke="${K.bg}" stroke-width="5" paint-order="stroke"`, bold = 'font-weight="bold"';
+  const back = [], front = [], names = [], tags = [];
+  const inside = (v) => v >= lo && v <= hi;
+  const api = {
+    x, y, n, step, K, X2, inside, text, halo, bold, front, back, top: T, bottom: H - B,
+    at: (t) => (t ? candles.findLastIndex((c) => c.t <= t) : -1),
+    // a horizontal line with its price on the axis and its name after the last candle
+    line(v, col, { name = "", width = 1.6, dash = "", from = L, to = X2, tag = true, under = false } = {}) {
+      if (!inside(v)) return;
+      back.push(`<line x1="${from}" x2="${to}" y1="${y(v)}" y2="${y(v)}" stroke="${col}" stroke-width="${width}"${dash ? ` stroke-dasharray="${dash}"` : ""}/>`);
+      if (tag) tags.push({ yy: y(v), col, t: f(v) });
+      if (name) names.push({ yy: y(v) + (under ? 17 : -7), col, t: name });
+    },
+    box(a, b, col, { from = L, to = X2, name = "", op = 0.2, edge = true } = {}) {
+      const t = Math.min(hi, Math.max(a, b)), d = Math.max(lo, Math.min(a, b));
+      if (t <= d) return;
+      back.push(`<rect x="${from}" y="${y(t)}" width="${(to - from).toFixed(1)}" height="${Math.max(3, y(d) - y(t)).toFixed(1)}" fill="${col}" fill-opacity="${op}"${edge ? ` stroke="${col}" stroke-opacity="0.8"` : ""}/>`);
+      if (name) names.push({ yy: (y(t) + y(d)) / 2 + 5, col, t: name });
+    },
+    // keeps labels apart, inside the frame
+    spread(list, gap, min, max) {
+      list.sort((a, b) => a.yy - b.yy);
+      for (let i = 0; i < list.length; i++) list[i].yy = Math.max(list[i].yy, i ? list[i - 1].yy + gap : min);
+      for (let i = list.length - 1; i >= 0; i--) list[i].yy = Math.min(list[i].yy, i < list.length - 1 ? list[i + 1].yy - gap : max);
+      return list;
+    },
+    svg() {
+      let s = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="DejaVu Sans"><rect width="${W}" height="${H}" fill="${K.bg}"/>` + back.join("");
+      const w = Math.max(2, step * 0.7);
+      candles.forEach((c, i) => { const col = c.c >= c.o ? K.up : K.dn, a = y(c.o), b = y(c.c); s += `<line x1="${x(i)}" x2="${x(i)}" y1="${y(c.h)}" y2="${y(c.l)}" stroke="${col}" stroke-width="1.2"/><rect x="${(x(i) - w / 2).toFixed(1)}" y="${Math.min(a, b)}" width="${w.toFixed(1)}" height="${Math.max(1.2, Math.abs(a - b)).toFixed(1)}" fill="${col}"/>`; });
+      s += front.join("") + `<path d="M${L} ${T} H${X2} V${H - B} H${L} Z" fill="none" stroke="${K.frame}" stroke-width="1"/>`;
+      const T2 = api.spread(tags, 23, T + 10, H - B - 10);
+      const raw = (hi - lo) / 10, mag = Math.pow(10, Math.floor(Math.log10(raw))), gs = [1, 2, 2.5, 5, 10].map((k) => k * mag).find((k) => k >= raw);
+      for (let v = Math.ceil(lo / gs) * gs; v <= hi; v += gs) s += `<line x1="${X2}" x2="${X2 + 5}" y1="${y(v)}" y2="${y(v)}" stroke="${K.frame}"/>` + (T2.every((t) => Math.abs(t.yy - y(v)) > 20) ? text(X2 + 10, y(v) + 5, 15, K.mut, f(v)) : "");
+      for (const t of T2) s += `<rect x="${X2 + 2}" y="${t.yy - 11}" width="${R - 6}" height="22" rx="2" fill="${t.col}"/>` + text(X2 + 8, t.yy + 5.5, 15, K.bg, t.t, bold);
+      for (const t of api.spread(names, 19, T + 18, H - B - 6)) s += text(X2 - 8, t.yy, 15, t.col, t.t, `${bold} ${halo} text-anchor="end"`);
+      const mon = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"], every = Math.max(1, Math.round(n / 7));
+      for (let i = Math.ceil(50 / step); i < n; i += every) { const d = new Date(candles[i].t + 8 * 3600000), a = x(i); s += `<line x1="${x(i)}" x2="${x(i)}" y1="${H - B}" y2="${H - B + 5}" stroke="${K.frame}"/>` + text(a, H - B + 24, 14, K.mut, `${d.getUTCDate()} ${mon[d.getUTCMonth()]} ${d.toISOString().slice(11, 16)}`, 'text-anchor="middle"'); }
+      const cut = sub.length > 118 ? sub.slice(0, 116) + "…" : sub;
+      return s + text(L, 34, 27, color, title, bold) + text(L, 62, 16, K.text, cut) + text(W - 10, 30, 15, K.mut, "MEEGO AI", 'text-anchor="end"') + "</svg>";
+    },
+  };
+  return api;
+}
+// Signal chart: zone or SNR line, the signal candle, entry, SL and TPs
 function chartSvg(o) {
-  const { candles, title, sub, dir, entry, sl, tps = [], zone = null, zoneFrom = 0, tf = 15, digits = 2, signalT = 0, marks = [], ribbon = null, dash = null, vline = null, snr = null } = o;
-  const baseI = zoneFrom ? candles.findIndex((c) => c.t === zoneFrom) : -1;
-  const W = 1000, H = 600, L = 14, R = 112, T = 62, B = 46, n = candles.length;
-  const C = { bg: "#0f1115", grid: "#20242c", text: "#c9ced8", mut: "#7c8492", up: "#26a69a", dn: "#ef5350", zone: dir > 0 ? "#26a69a" : "#ef5350", entry: "#e6e8ee", sl: "#ef5350", tp: "#26a69a" };
-  const vals = candles.flatMap((x) => [x.h, x.l]).concat([entry, sl], tps.length ? [tps[0]] : [], zone || []);
-  let hi = Math.max(...vals), lo = Math.min(...vals); const pad = (hi - lo) * 0.06 || 1; hi += pad; lo -= pad;
-  const RB = ribbon ? 14 : 0;
-  // empty space on the right (admin: room to see what happens next): 20 slots, SNR 30 for the level's new role
-  const pw = W - L - R, ph = H - T - B - RB, step = pw / Math.max(n + (snr ? 30 : 20), 1), y = (v) => T + ((hi - v) / (hi - lo)) * ph, x = (i) => L + i * step + step / 2;
-  const f = (v) => Number(v).toFixed(digits), esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
-  const my = (t) => new Date(t + 8 * 3600000), hm = (t) => my(t).toISOString().slice(11, 16), dm = (t) => my(t).toISOString().slice(5, 10).split("-").reverse().join("/");
-  let s = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="DejaVu Sans"><rect width="${W}" height="${H}" fill="${C.bg}"/>`;
-  // price grid
-  const raw = (hi - lo) / 6, mag = Math.pow(10, Math.floor(Math.log10(raw))), gs = [1, 2, 5, 10].map((k) => k * mag).find((k) => k >= raw);
-  for (let v = Math.ceil(lo / gs) * gs; v <= hi; v += gs) s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="${C.grid}"/><text x="${W - R + 8}" y="${y(v) + 4}" font-size="12" fill="${C.mut}">${f(v)}</text>`;
-  // time labels
-  const every = Math.max(1, Math.round(n / 6)); // (time labels stay under the ribbon)
-  for (let i = 0; i < n; i += every) s += `<line x1="${x(i)}" x2="${x(i)}" y1="${T}" y2="${H - B}" stroke="${C.grid}"/><text x="${x(i)}" y="${H - B + 18}" font-size="12" fill="${C.mut}" text-anchor="middle">${hm(candles[i].t)}</text><text x="${x(i)}" y="${H - B + 33}" font-size="11" fill="${C.mut}" text-anchor="middle">${dm(candles[i].t)}</text>`;
-  // zone (its label is drawn last, over the lines)
-  let zl = "";
-  if (zone) {
-    let i0 = candles.findIndex((c) => c.t >= zoneFrom); if (i0 < 0 || !zoneFrom) i0 = 0;
-    const zx = x(i0) - step / 2, zy = y(Math.max(...zone)), zh = Math.max(2, y(Math.min(...zone)) - zy);
-    s += `<rect x="${zx}" y="${zy}" width="${W - R - zx}" height="${zh}" fill="${C.zone}" fill-opacity="0.16" stroke="${C.zone}" stroke-opacity="0.7"/>`;
-    const zt = `${dir > 0 ? "DEMAND ZONE" : "SUPPLY ZONE"} ${f(Math.min(...zone))} - ${f(Math.max(...zone))}`, tw = zt.length * 7.6, tx = Math.min(zx + 4, W - R - tw - 6), ty = dir > 0 ? zy + zh + 17 : zy - 7;
-    zl = `<rect x="${tx - 3}" y="${ty - 13}" width="${tw + 6}" height="18" rx="3" fill="${C.bg}" fill-opacity="0.85"/><text x="${tx}" y="${ty}" font-size="13" fill="${C.zone}">${zt}</text>`;
-  }
-  // SNR: horizontal lines, red = resistance (above the price), blue = support (below); the broken level is thick, in its new role
+  const { candles, title, sub, dir, entry, sl, tps = [], zone = null, zoneFrom = 0, digits = 2, snr = null } = o;
+  const g = mtChart(candles, { title, sub, digits, color: dir > 0 ? "#26a69a" : "#ef5350", must: [entry, sl, ...(tps.length ? [tps[0]] : []), ...(zone || []), ...(snr ? [snr.key] : [])], want: tps.slice(1) });
+  const { x, y, K, X2, n, step } = g, last = n - 1, xs = x(last) + step / 2, kc = candles[last];
+  if (zone) { const i = zoneFrom ? Math.max(0, candles.findIndex((c) => c.t >= zoneFrom)) : 0; g.box(zone[0], zone[1], dir > 0 ? K.up : K.dn, { from: x(i) - step / 2, to: xs }); const zy = dir > 0 ? y(Math.min(...zone)) + 18 : y(Math.max(...zone)) - 8; g.front.push(g.text(Math.max(18, Math.min(x(i), xs - 260)), zy, 15, dir > 0 ? K.up : K.dn, `${dir > 0 ? "DEMAND" : "SUPPLY"} ZONE ${Math.min(...zone).toFixed(digits)} - ${Math.max(...zone).toFixed(digits)}`, `${g.bold} ${g.halo}`)); }
+  // risk in red and reward in green, from the signal candle to the right
+  const far = tps.filter(g.inside).sort((a, b) => (b - a) * dir)[0];
+  g.box(entry, sl, K.dn, { from: xs, op: 0.16, edge: false });
+  if (far !== undefined) g.box(entry, far, K.up, { from: xs, op: 0.13, edge: false });
   if (snr) {
-    const RED = "#ef5350", BLUE = "#2196f3", seen = [];
-    // besides the broken level: the 2 nearest resistances above the entry and the 2 nearest supports below, at least 4% of the chart apart
-    const ok = (snr.levels || []).filter(([v]) => v >= lo && v <= hi && Math.abs(v - snr.key) > (hi - lo) * 0.04);
-    const up = ok.filter(([v]) => v > Math.max(entry, snr.key)).sort((p, q) => p[0] - q[0]), dn = ok.filter(([v]) => v < Math.min(entry, snr.key)).sort((p, q) => q[0] - p[0]);
-    const pick = (a) => a.reduce((out, l) => (out.length < 2 && out.every((o) => Math.abs(o[0] - l[0]) > (hi - lo) * 0.04) ? [...out, l] : out), []);
-    for (const [v, nT] of [...pick(up), ...pick(dn)]) {
-      const col = v > entry ? RED : BLUE;
-      s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="${col}" stroke-width="1.2" stroke-opacity="0.8" stroke-dasharray="10 5"/>`;
-      zl += `<text x="${L + 4}" y="${y(v) - 4}" font-size="11" fill="${col}">${v > entry ? "RESISTANCE" : "SUPPORT"} ${f(v)} (${nT}x)</text>`;
+    const gapMin = 26, used = [y(snr.key)], lv = (snr.levels || []).filter(([v]) => g.inside(v)); // other lines, at least 26 px apart
+    for (const side of [1, -1]) {
+      let k = 0;
+      for (const [v, t] of lv.filter(([v]) => (v - snr.key) * side > 0).sort((a, b) => (a[0] - b[0]) * side)) {
+        if (k >= 2 || used.some((u) => Math.abs(u - y(v)) < gapMin)) continue;
+        used.push(y(v)); k++;
+        const col = v > entry ? K.red : K.blue;
+        g.line(v, col, { width: 1.4, dash: "14 7", to: xs, tag: false });
+        g.front.push(g.text(18, y(v) - 6, 14, col, `${v > entry ? "RESISTANCE" : "SUPPORT"} ${v.toFixed(digits)} (${t}x)`, `${g.bold} ${g.halo}`));
+      }
     }
-    // the broken level as a band: its old role (resistance for RBS) from the first touch to the breakout, its new role after it
-    const nm = snr.rej ? "REJECTION" : dir > 0 ? "RBS" : "SBR", oldC = dir > 0 ? RED : BLUE, newC = dir > 0 ? BLUE : RED, oldN = dir > 0 ? "RESISTANCE" : "SUPPORT", newN = dir > 0 ? "SUPPORT" : "RESISTANCE";
-    const band = Array.isArray(snr.zone) ? snr.zone : [snr.key, snr.key], by = Math.min(y(Math.max(...band)), y(snr.key) - 3), bh = Math.max(6, y(Math.min(...band)) - by);
-    const at = (t) => (t ? candles.findLastIndex((c) => c.t <= t) : -1), bi = at(snr.bt), ri = at(snr.rt);
-    const fi = snr.from ? Math.max(0, candles.findIndex((c) => c.t >= snr.from)) : 0, x0 = x(fi < 0 ? 0 : fi) - step / 2, xb = bi >= 0 ? x(bi) : x0;
-    const lab = (tx, ty, txt, col, bold) => { const tw = txt.length * (bold ? 8 : 7.2); zl += `<rect x="${tx - 3}" y="${ty - 13}" width="${tw + 6}" height="18" rx="3" fill="${col}"/><text x="${tx}" y="${ty}" font-size="12" font-weight="bold" fill="#ffffff">${txt}</text>`; return tw; };
-    // horizontal lines only (admin, 28 Nov 2026): the old role up to the breakout, the new role after it
-    const ly = y(snr.key);
-    if (bi >= 0 && xb > x0 + 4) {
-      s += `<line x1="${x0}" x2="${xb}" y1="${ly}" y2="${ly}" stroke="${oldC}" stroke-width="3"/>`;
-      lab(Math.min(x0 + 4, xb - 90), dir > 0 ? by - 6 : by + bh + 17, oldN, oldC);
-    }
-    s += `<line x1="${xb}" x2="${W - R}" y1="${ly}" y2="${ly}" stroke="${newC}" stroke-width="3"/>`;
-    const nt = `${nm} ${f(snr.key)} · ${newN}`;
-    lab(Math.max(xb + 4, x(n - 1) + step * 2), dir > 0 ? by + bh + 17 : by - 6, nt, newC, true);   // in the empty space after the last candle
-    // breakout candle: an arrow and a label; retest candle: a circle on the level
-    if (bi >= 0) {
-      const c = candles[bi], ty = dir > 0 ? y(c.h) - 26 : y(c.l) + 34;
-      zl += `<path d="M${x(bi)} ${dir > 0 ? y(c.h) - 4 : y(c.l) + 4} L${x(bi)} ${dir > 0 ? y(c.h) - 16 : y(c.l) + 16}" stroke="#f5c542" stroke-width="2"/><text x="${x(bi)}" y="${ty}" font-size="12" font-weight="bold" fill="#f5c542" text-anchor="middle">BREAKOUT</text>`;
-    }
-    if (ri >= 0) {
-      const c = candles[ri], cy = dir > 0 ? y(c.l) : y(c.h);
-      zl += `<circle cx="${x(ri)}" cy="${cy}" r="${Math.max(9, step)}" fill="none" stroke="#ffffff" stroke-width="2"/><text x="${x(ri)}" y="${dir > 0 ? cy + Math.max(9, step) + 15 : cy - Math.max(9, step) - 6}" font-size="12" font-weight="bold" fill="#ffffff" text-anchor="middle">RETEST</text>`;
-    }
+    // the traded line: its old role up to the breakout, its new role after it
+    const RED = K.red, BLUE = K.blue, bi = g.at(snr.bt), ri = g.at(snr.rt), fi = snr.from ? Math.max(0, candles.findIndex((c) => c.t >= snr.from)) : 0, x0 = x(fi) - step / 2, xb = bi >= 0 ? Math.max(x0, x(bi)) : x0, ky = y(snr.key);
+    if (bi >= 0 && xb > x0) g.line(snr.key, dir > 0 ? RED : BLUE, { width: 3, from: x0, to: xb, tag: false });
+    g.line(snr.key, dir > 0 ? BLUE : RED, { width: 3, from: xb, to: xs, tag: false });
+    const nm = snr.rej ? (dir > 0 ? "SUPPORT" : "RESISTANCE") : dir > 0 ? "RBS (NEW SUPPORT)" : "SBR (NEW RESISTANCE)";
+    g.front.push(g.text(Math.max(18, Math.min(x0, xs - 300)), dir > 0 ? ky + 20 : ky - 9, 16, dir > 0 ? BLUE : RED, `${nm} ${snr.key.toFixed(digits)}`, `${g.bold} ${g.halo}`));
+    const near = (i) => ({ top: Math.min(...candles.slice(Math.max(0, i - 5), i + 6).map((c) => y(c.h))), low: Math.max(...candles.slice(Math.max(0, i - 5), i + 6).map((c) => y(c.l))) });
+    if (bi >= 0) { const c = candles[bi], ty = dir > 0 ? near(bi).top - 26 : near(bi).low + 36; g.front.push(`<path d="M${x(bi)} ${dir > 0 ? ty + 5 : ty - 15} V${dir > 0 ? y(c.h) - 3 : y(c.l) + 3}" stroke="#f5c542" stroke-width="2"/>` + g.text(Math.min(x(bi), xs - 50), ty, 14, "#f5c542", "BREAKOUT", `${g.bold} ${g.halo} text-anchor="middle"`)); }
+    if (ri >= 0) { const c = candles[ri], cy = dir > 0 ? y(c.l) : y(c.h); g.front.push(`<circle cx="${x(ri)}" cy="${cy}" r="10" fill="none" stroke="#ffffff" stroke-width="2"/>` + g.text(x(ri) - 14, dir > 0 ? Math.max(cy + 28, ky + 40) : Math.min(cy - 18, ky - 30), 14, "#ffffff", snr.rej ? "REJECTION" : "RETEST", `${g.bold} ${g.halo} text-anchor="end"`)); }
   }
-  // the base candle of the zone and the strong move away from it
-  if (baseI >= 0) {
-    const b = candles[baseI], mv = candles.slice(baseI + 1, baseI + 5), far = dir > 0 ? Math.max(...mv.map((c) => c.h)) : Math.min(...mv.map((c) => c.l)), j = baseI + 1 + mv.findIndex((c) => (dir > 0 ? c.h : c.l) === far);
-    s += `<rect x="${x(baseI) - step * 0.7}" y="${y(b.h) - 4}" width="${step * 1.4}" height="${y(b.l) - y(b.h) + 8}" fill="none" stroke="#f5c542" stroke-width="2"/>`;
-    if (mv.length) s += `<path d="M${x(baseI)} ${dir > 0 ? y(b.l) + 18 : y(b.h) - 18} L${x(j)} ${dir > 0 ? y(far) - 10 : y(far) + 10}" stroke="#f5c542" stroke-width="2" stroke-dasharray="5 4" fill="none"/>`;
-    zl += `<text x="${Math.max(L + 2, x(baseI) - 18)}" y="${dir > 0 ? y(b.l) + 34 : y(b.h) - 24}" font-size="12" fill="#f5c542">BASE</text>`;
-  }
-  // PR SOP: ribbon (trend of every candle), vertical line on the candle after the signal, BUY/SELL/BUY+/SELL+ labels
-  if (ribbon) for (let i = 0; i < n; i++) s += `<rect x="${x(i) - step / 2}" y="${H - B - RB + 2}" width="${step + 0.5}" height="${RB - 4}" fill="${ribbon[i] > 0 ? C.up : ribbon[i] < 0 ? C.dn : C.mut}"/>`;
-  if (vline) { const vi = candles.findIndex((c) => c.t >= vline.t); if (vi >= 0) s += `<line x1="${x(vi)}" x2="${x(vi)}" y1="${T}" y2="${H - B}" stroke="${vline.dir > 0 ? "#29b6f6" : "#ff9800"}" stroke-width="1.5" stroke-dasharray="7 5"/><text x="${x(vi) > W - R - 120 ? x(vi) - 6 : x(vi) + 6}" y="${T + 14}" font-size="12" fill="${vline.dir > 0 ? "#29b6f6" : "#ff9800"}" text-anchor="${x(vi) > W - R - 120 ? "end" : "start"}">${esc(vline.text)}</text>`; }
-  for (const mk of marks) {
-    const i = candles.findIndex((c) => c.t === mk.t); if (i < 0) continue;
-    const c = candles[i], up = mk.dir > 0, plus = mk.text.endsWith("+"), bg = up ? (plus ? "#0e6b7d" : "#1b6e2a") : plus ? "#a3580f" : "#8e1c1c", tw = mk.text.length * 8 + 12;
-    const yy = up ? y(c.l) + 10 : y(c.h) - 10 - 20;
-    s += `<rect x="${x(i) - tw / 2}" y="${yy}" width="${tw}" height="20" rx="3" fill="${bg}"/><text x="${x(i)}" y="${yy + 14}" font-size="12" font-weight="bold" fill="#ffffff" text-anchor="middle">${esc(mk.text)}</text>`;
-  }
-  // candles
-  const w = Math.max(1.5, step * 0.66);
-  for (let i = 0; i < n; i++) {
-    const c = candles[i], col = c.c >= c.o ? C.up : C.dn;
-    s += `<line x1="${x(i)}" x2="${x(i)}" y1="${y(c.h)}" y2="${y(c.l)}" stroke="${col}"/><rect x="${x(i) - w / 2}" y="${Math.min(y(c.o), y(c.c))}" width="${w}" height="${Math.max(1, Math.abs(y(c.o) - y(c.c)))}" fill="${col}"/>`;
-  }
-  // levels, labels on the right
-  const lv = [[entry, "ENTRY", C.entry, ""], [sl, "SL", C.sl, "6 4"], ...tps.map((t, i) => [t, "TP" + (i + 1), C.tp, "6 4"])].filter(([v]) => v >= lo && v <= hi);
-  const lab = lv.map(([v, name, col, dash]) => { s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="${col}" stroke-width="1.6"${dash ? ` stroke-dasharray="${dash}"` : ""}/>`; return { yy: y(v), v, name, col }; }).sort((a, b) => a.yy - b.yy);
-  for (let i = 1; i < lab.length; i++) if (lab[i].yy - lab[i - 1].yy < 20) lab[i].yy = lab[i - 1].yy + 20;
-  for (const l of lab) s += `<rect x="${W - R + 2}" y="${l.yy - 10}" width="${R - 4}" height="20" rx="3" fill="${l.col}"/><text x="${W - R + 7}" y="${l.yy + 5}" font-size="12" font-weight="bold" fill="${C.bg}">${l.name} ${f(l.v)}</text>`;
-  // the signal candle: a triangle under it (BUY) or over it (SELL)
-  let k = n - 1;
-  if (signalT) { k = candles.findLastIndex((c) => c.t <= signalT); if (k < 0) k = n - 1; }
-  if (k < n - 1) s += `<line x1="${x(k)}" x2="${x(k)}" y1="${T}" y2="${H - B}" stroke="${C.entry}" stroke-opacity="0.5" stroke-dasharray="3 4"/><text x="${x(k) + 5}" y="${T + 14}" font-size="12" fill="${C.text}">SIGNAL</text>`;
-  const tip = dir > 0 ? y(candles[k].l) + 8 : y(candles[k].h) - 8, d = dir > 0 ? 12 : -12;
-  s += `<path d="M${x(k)} ${tip} L${x(k) - 7} ${tip + d} L${x(k) + 7} ${tip + d} Z" fill="${dir > 0 ? C.up : C.dn}" stroke="${C.entry}" stroke-width="1"/>`;
-  s += zl;
-  if (dash) { // MTF dashboard, bottom left
-    const bx = L + 6, by = H - B - RB - 18 * (dash.length + 1) - 8;
-    s += `<rect x="${bx}" y="${by}" width="168" height="${18 * (dash.length + 1) + 4}" rx="4" fill="#1c1d21" stroke="#363a45"/><text x="${bx + 8}" y="${by + 14}" font-size="12" fill="${C.text}">Timeframe</text><text x="${bx + 84}" y="${by + 14}" font-size="12" fill="${C.text}">Trend</text>`;
-    dash.forEach(([name, d], k) => { const yy = by + 18 * (k + 1) + 2; s += `<text x="${bx + 8}" y="${yy + 13}" font-size="12" fill="${C.text}">${name}</text><rect x="${bx + 80}" y="${yy}" width="82" height="16" rx="2" fill="${d > 0 ? "#459948" : d < 0 ? "#d42e3e" : "#5f5e5a"}"/><text x="${bx + 121}" y="${yy + 12}" font-size="11" fill="#ffffff" text-anchor="middle">${d > 0 ? "BULLISH" : d < 0 ? "BEARISH" : "NEUTRAL"}</text>`; });
-  }
-  s += `<text x="${L}" y="26" font-size="20" font-weight="bold" fill="${dir > 0 ? C.up : C.dn}">${esc(title)}</text><text x="${L}" y="48" font-size="13" fill="${C.text}">${esc(sub.length > 112 ? sub.slice(0, 110) + "…" : sub)}</text>`;
-  s += `<text x="${W - R}" y="26" font-size="13" fill="${C.mut}" text-anchor="end">MEEGO AI</text></svg>`;
-  return s;
+  g.line(sl, K.dn, { name: "SL", dash: "8 5", from: xs });
+  g.line(entry, "#ffffff", { name: `${dir > 0 ? "BUY" : "SELL"} ENTRY`, width: 2, from: xs, under: dir > 0 === sl > entry });
+  tps.forEach((t, i) => g.line(t, K.up, { name: "TP" + (i + 1), dash: "8 5", from: xs }));
+  const tip = dir > 0 ? y(kc.l) + 7 : y(kc.h) - 7, d = dir > 0 ? 15 : -15; // the signal candle
+  g.front.push(`<path d="M${x(last)} ${tip} l-9 ${d} h18 Z" fill="${dir > 0 ? K.up : K.dn}" stroke="#ffffff" stroke-width="1.2"/>`);
+  return g.svg();
 }
 const RESVG_WASM = "https://cdn.jsdelivr.net/npm/@resvg/resvg-wasm@2.6.2/index_bg.wasm";
 const FONTS = ["DejaVuSans.ttf", "DejaVuSans-Bold.ttf"].map((f) => `https://cdn.jsdelivr.net/npm/dejavu-fonts-ttf@2.37.3/ttf/${f}`);
@@ -2775,7 +2760,7 @@ function resvgFonts() {
 }
 async function signalChart(s) {
   const tf = s.kind === "Swing" ? "1h" : "15min", min = tf === "1h" ? 60 : 15;
-  const list = (await candles(s.sym, tf)).filter((x) => x.t <= s.time).slice(-70);
+  const list = (await candles(s.sym, tf)).filter((x) => x.t <= s.time).slice(-CHART_N);
   if (list.length < 20) return null;
   const word = s.dir > 0 ? "BUY" : "SELL", my = new Date(s.time + 8 * 3600000), zt = Number((String(s.zkey || "").match(/^Z(\d{13})/) || [])[1] || 0);
   const why = String(s.note || "").replace(/^🤖 MEEGO AI · /, "").replace(/^(Demand|Supply) zone \S+ [\d.]+ - [\d.]+ · /, "");
@@ -2787,7 +2772,7 @@ async function signalChart(s) {
   };
   const svg = chartSvg(opts);
   const fontBuffers = await resvgFonts();
-  return new Resvg(svg, { font: { fontBuffers, defaultFontFamily: "DejaVu Sans", loadSystemFonts: false }, fitTo: { mode: "width", value: 1000 } }).render().asPng();
+  return new Resvg(svg, { font: { fontBuffers, defaultFontFamily: "DejaVu Sans", loadSystemFonts: false }, fitTo: { mode: "width", value: 1280 } }).render().asPng();
 }
 // Sends the chart to every chat: uploaded once, then re-sent by file_id
 async function sendChart(chats, s) {
@@ -2816,36 +2801,19 @@ const MAPK = { Scalping: { z: [15, 60], l: [15], tf: "15min", m: 15 }, Intraday:
 const MAP_NEAR = 2; // zones and SNR lines shown on each side of price (Telegram map and EA)
 const MTF = (m) => (m >= 1440 ? "D1" : m >= 60 ? "H" + m / 60 : "M" + m);
 function mapChartSvg(candles, zones, levels, price, title, sub) {
-  const W = 1000, H = 600, L = 14, R = 112, T = 62, B = 46, n = candles.length, slots = n + 22;
-  const C = { bg: "#0f1115", grid: "#20242c", text: "#c9ced8", mut: "#7c8492", up: "#26a69a", dn: "#ef5350", red: "#ef5350", blue: "#2196f3" };
-  const vals = candles.flatMap((x) => [x.h, x.l]).concat([price]);
-  let hi = Math.max(...vals), lo = Math.min(...vals);
-  const span = hi - lo; hi += span * 0.35; lo -= span * 0.35; // room for nearby zones and lines
-  const inView = (a, b) => b >= lo && a <= hi;
-  const pw = W - L - R, ph = H - T - B, step = pw / slots, y = (v) => T + ((hi - v) / (hi - lo)) * ph, x = (i) => L + i * step + step / 2;
-  const f = (v) => Number(v).toFixed(2), esc2 = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
-  const my = (t) => new Date(t + 8 * 3600000), hm = (t) => my(t).toISOString().slice(11, 16), dm = (t) => my(t).toISOString().slice(5, 10).split("-").reverse().join("/");
-  let s = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="DejaVu Sans"><rect width="${W}" height="${H}" fill="${C.bg}"/>`, top = "";
-  const raw = (hi - lo) / 6, mag = Math.pow(10, Math.floor(Math.log10(raw))), gs = [1, 2, 5, 10].map((k) => k * mag).find((k) => k >= raw);
-  for (let v = Math.ceil(lo / gs) * gs; v <= hi; v += gs) s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="${C.grid}"/><text x="${W - R + 8}" y="${y(v) + 4}" font-size="12" fill="${C.mut}">${f(v)}</text>`;
-  const every = Math.max(1, Math.round(n / 6));
-  for (let i = 0; i < n; i += every) s += `<text x="${x(i)}" y="${H - B + 18}" font-size="12" fill="${C.mut}" text-anchor="middle">${hm(candles[i].t)}</text><text x="${x(i)}" y="${H - B + 33}" font-size="11" fill="${C.mut}" text-anchor="middle">${dm(candles[i].t)}</text>`;
-  for (const z of zones.filter((z) => inView(z.lo, z.hi))) {
-    let i0 = candles.findIndex((c) => c.t >= z.t); if (i0 < 0) i0 = n - 1; if (z.t < candles[0].t) i0 = 0;
-    const col = z.dir > 0 ? C.up : C.dn, zx = x(i0) - step / 2, zy = y(Math.min(hi, z.hi)), zh = Math.max(3, y(Math.max(lo, z.lo)) - zy);
-    s += `<rect x="${zx}" y="${zy}" width="${W - R - zx}" height="${zh}" fill="${col}" fill-opacity="0.18" stroke="${col}" stroke-opacity="0.6"/>`;
-    top += `<text x="${W - R - 6}" y="${z.dir > 0 ? zy + zh - 5 : zy + 14}" font-size="12" font-weight="bold" fill="${col}" text-anchor="end">${MTF(z.tf)} ${z.dir > 0 ? "DEMAND" : "SUPPLY"} ${f(z.lo)}-${f(z.hi)}</text>`;
+  const cH = Math.max(...candles.map((c) => c.h)), cL = Math.min(...candles.map((c) => c.l)), room = (cH - cL) * 0.2, near = (v) => v <= cH + room && v >= cL - room;
+  const g = mtChart(candles, { title, sub, color: "#f5c542", must: [price], want: [...levels.map((l) => l.v), ...zones.flatMap((z) => [z.lo, z.hi])].filter(near) });
+  const { x, y, K, step } = g;
+  for (const z of zones) {
+    const i = z.t < candles[0].t ? 0 : Math.max(0, candles.findIndex((c) => c.t >= z.t)), col = z.dir > 0 ? K.up : K.dn;
+    g.box(z.lo, z.hi, col, { from: x(i) - step / 2, name: `${MTF(z.tf)} ${z.dir > 0 ? "DEMAND" : "SUPPLY"} ${z.lo.toFixed(2)} - ${z.hi.toFixed(2)}` });
   }
-  const w = Math.max(1.5, step * 0.66);
-  for (let i = 0; i < n; i++) { const c = candles[i], col = c.c >= c.o ? C.up : C.dn; s += `<line x1="${x(i)}" x2="${x(i)}" y1="${y(c.h)}" y2="${y(c.l)}" stroke="${col}"/><rect x="${x(i) - w / 2}" y="${Math.min(y(c.o), y(c.c))}" width="${w}" height="${Math.max(1, Math.abs(y(c.o) - y(c.c)))}" fill="${col}"/>`; }
-  for (const l of levels.filter((l) => l.v >= lo && l.v <= hi)) {
-    const col = l.v > price ? C.red : C.blue, wd = l.tf >= 240 ? 2.2 : 1.4, dash = l.tf >= 60 ? "10 5" : "3 4";
-    s += `<line x1="${L}" x2="${W - R}" y1="${y(l.v)}" y2="${y(l.v)}" stroke="${col}" stroke-width="${wd}" stroke-dasharray="${dash}"/>`;
-    top += `<text x="${L + 4}" y="${y(l.v) - 4}" font-size="11" fill="${col}">${MTF(l.tf)} ${l.v > price ? "R" : "S"} ${f(l.v)} (${l.n}x)</text>`;
-  }
-  s += `<line x1="${L}" x2="${W - R}" y1="${y(price)}" y2="${y(price)}" stroke="#e6e8ee" stroke-width="1" stroke-opacity="0.6"/><rect x="${W - R + 2}" y="${y(price) - 10}" width="${R - 4}" height="20" rx="3" fill="#e6e8ee"/><text x="${W - R + 7}" y="${y(price) + 5}" font-size="12" font-weight="bold" fill="${C.bg}">NOW ${f(price)}</text>`;
-  s += top + `<text x="${L}" y="26" font-size="20" font-weight="bold" fill="#f5c542">${esc2(title)}</text><text x="${L}" y="48" font-size="13" fill="${C.text}">${esc2(sub)}</text><text x="${W - R}" y="26" font-size="13" fill="${C.mut}" text-anchor="end">MEEGO AI</text></svg>`;
-  return s;
+  // lines closer than 16 px are the same area: one line, both timeframes in its name
+  const rows = [];
+  for (const l of [...levels].sort((a, b) => b.tf - a.tf)) { const r = rows.find((r) => (r.v > price) === (l.v > price) && Math.abs(y(r.v) - y(l.v)) < 16); if (r) { if (!r.tfs.includes(l.tf)) r.tfs.push(l.tf); r.n = Math.max(r.n, l.n); } else rows.push({ ...l, tfs: [l.tf] }); }
+  for (const r of rows) g.line(r.v, r.v > price ? K.red : K.blue, { width: r.tf >= 60 ? 2.4 : 1.6, dash: "16 8", name: `${r.tfs.map(MTF).join("+")} ${r.v > price ? "RESISTANCE" : "SUPPORT"} (${r.n}x)`, under: r.v < price });
+  g.line(price, "#c9ced8", { width: 1 });
+  return g.svg();
 }
 async function sendMap(chatId, kind) {
   const k = MAPK[kind], NL = String.fromCharCode(10);
@@ -2873,11 +2841,11 @@ async function sendMap(chatId, kind) {
   ].join(NL);
   await send(chatId, text, { reply_markup: ADMIN_MENU });
   await db.from("app_settings").upsert({ key: "map_view", value: kind }); // the EA now shows this kind's map
-  const list = (await candles("XAUUSD", k.tf)).slice(-70);
+  const list = (await candles("XAUUSD", k.tf)).slice(-CHART_N);
   if (list.length < 20) return;
   const svg = mapChartSvg(list, [...dz, ...sz], [...up, ...dn], price, `${kind.toUpperCase()} ZONE MAP XAUUSD`, `${MTF(k.m)} · zones ${k.z.map(MTF).join("/")} · SNR ${k.l.map(MTF).join("/")} · waiting for a setup`);
   const fontBuffers = await resvgFonts();
-  const png = new Resvg(svg, { font: { fontBuffers, defaultFontFamily: "DejaVu Sans", loadSystemFonts: false }, fitTo: { mode: "width", value: 1000 } }).render().asPng();
+  const png = new Resvg(svg, { font: { fontBuffers, defaultFontFamily: "DejaVu Sans", loadSystemFonts: false }, fitTo: { mode: "width", value: 1280 } }).render().asPng();
   const fd = new FormData();
   fd.append("chat_id", String(chatId)); fd.append("caption", `🗺 ${kind} zone map`);
   fd.append("photo", new Blob([png], { type: "image/png" }), "map.png");
