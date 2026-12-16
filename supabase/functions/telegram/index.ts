@@ -498,7 +498,66 @@ function trend(closes) {
   sc += e20[n] > e20[Math.max(0, n - 5)] ? 1 : -1;
   return sc;
 }
+/* ---------- where gold prices come from (admin, 16 Dec 2026): MT5 on = the broker's prices, MT5 off = Twelve Data ---------- */
+// One source per scan, never mixed: the two differ by a few pips, and a chart made of both would show breaks and wicks that never happened.
+// Off until the admin sends /data on (app_settings data_source = "broker"). The source is picked again every 90 seconds.
+const FEED = "JM", FEED_AGE = { "1min": 5 * 60000, "15min": 12 * 60000, "1h": 40 * 60000 }; // the EA sends every 2 / 5 / 15 minutes
+const MAX_GAP = 3; // $3 = 30 pips: broker and Twelve Data further apart than this = something is wrong, no new signal
+let GS = { at: 0, src: "TD", rows: {} };
+const srcNow = () => GS.src; // the source of this scan, saved with each signal
+async function feedRow(iv) {
+  if (!(iv in GS.rows)) GS.rows[iv] = (await db.from("price_cache").select("data").eq("key", `${FEED}|XAU/USD|${iv}`).maybeSingle()).data?.data ?? null;
+  return GS.rows[iv];
+}
+// The broker's candles; M15 and H1 are completed from the newer M1 candles, so they are never half an upload behind
+async function feedCandles(iv) {
+  const m1 = ((await feedRow("1min"))?.candles ?? []), at = (await feedRow("1min"))?.at ?? 0, fin = m1.filter((x) => x.t + 60000 <= at); // finished minutes only, like Twelve Data
+  if (iv === "1min" || !fin.length) return fin;
+  const ms = BTF[iv], from = Math.ceil(fin[0].t / ms) * ms, old = (await feedRow(iv))?.candles ?? [];
+  return old.filter((x) => x.t < from).concat(group(fin.filter((x) => x.t >= from), ms / 60000));
+}
+async function goldSource(fresh = false) {
+  const now = Date.now();
+  if (now - GS.at < (fresh ? 15000 : 90000)) return GS.src;
+  const next = { at: now, src: "TD", rows: {} }, ivs = Object.keys(FEED_AGE);
+  try {
+    const { data: on } = await db.from("app_settings").select("value").eq("key", "data_source").maybeSingle();
+    if (on?.value === "broker") {
+      const { data } = await db.from("price_cache").select("key,fetched_at").in("key", ivs.map((i) => `${FEED}|XAU/USD|${i}`));
+      const age = Object.fromEntries((data ?? []).map((r) => [r.key.split("|").pop(), now - new Date(r.fetched_at).getTime()]));
+      if (ivs.every((i) => age[i] <= FEED_AGE[i])) {
+        next.src = FEED;
+        GS = next;
+        const last = (await feedCandles("1min")).at(-1)?.t ?? 0;
+        if (now - last >= 10 * 60000) next.src = "TD"; // also when the PC clock is wrong
+      }
+    }
+  } catch (e) { console.error("gold source", e); next.src = "TD"; }
+  GS = next;
+  return GS.src;
+}
+// For following a running signal: the prices it was made with. If that broker's data stopped, Twelve Data only for the minutes after it stopped
+async function candlesOf(s, interval) {
+  if (!/^XAU/.test(s.sym)) return candles(s.sym, interval);
+  if (s.src !== FEED) return tdCandles(s.sym, interval);
+  const src = await goldSource(), own = (await feedCandles(interval).catch(() => [])).filter((x) => goldOpen(x.t));
+  if (src === FEED) return own;
+  const td = await tdCandles(s.sym, interval), end = own.at(-1)?.t ?? 0;
+  return own.concat(td.filter((x) => x.t > end));
+}
+// Tells the admins when the source changes
+async function sourceNews(cfg) {
+  if (cfg.data_source !== "broker") return;
+  const src = await goldSource(true);
+  if ((cfg.data_src_now || "") === src) return;
+  await db.from("app_settings").upsert({ key: "data_src_now", value: src });
+  for (const id of await adminIds()) await send(id, src === FEED ? "🟢 <b>JustMarkets data is in use.</b> Signals are made from your broker's prices." : "🟠 <b>No JustMarkets data</b> (MT5 or the PC is off). Signals now use Twelve Data until it comes back.");
+}
 async function candles(sym, interval = "1h") {
+  if (sym === "XAUUSD" && (await goldSource()) === FEED) { const own = (await feedCandles(interval)).filter((x) => goldOpen(x.t)); if (own.length) return own; }
+  return tdCandles(sym, interval);
+}
+async function tdCandles(sym, interval = "1h") {
   const r = await fetch(`${SB_URL}/functions/v1/${CANDLES_FN}?symbol=${sym}&interval=${interval}`, { headers: { Authorization: `Bearer ${SB_SERVICE}`, apikey: SB_SERVICE } });
   const j = await r.json().catch(() => ({}));
   const list = Array.isArray(j.candles) ? j.candles : [];
@@ -507,6 +566,15 @@ async function candles(sym, interval = "1h") {
 // The current price. Candles only include finished minutes, so their last close is 1-2 minutes old (plus up to 3 minutes of cache):
 // on 24 Nov 2026 a SELL went out 50 pips below the market, 3 pips from its stop. Every new signal is checked against this first.
 async function livePrice(sym) {
+  const td = await tdPrice(sym).catch(() => null);
+  if (sym !== "XAUUSD" || (await goldSource()) !== FEED) return td;
+  const { data } = await db.from("price_cache").select("data").eq("key", `${FEED}|XAU/USD|price`).maybeSingle(), p = data?.data;
+  if (!p || Date.now() - p.at > 75000) return td; // the EA sends it every 30 seconds
+  const own = (p.bid + p.ask) / 2;
+  if (td !== null && Math.abs(own - td) > MAX_GAP) { console.log("broker and Twelve Data too far apart, no signal", own, td); return null; }
+  return own;
+}
+async function tdPrice(sym) {
   const r = await fetch(`${SB_URL}/functions/v1/${CANDLES_FN}?symbol=${sym}&interval=price`, { headers: { Authorization: `Bearer ${SB_SERVICE}`, apikey: SB_SERVICE } });
   const j = await r.json().catch(() => ({}));
   return r.ok && Number.isFinite(j.price) && j.price > 0 ? j.price : null;
@@ -951,15 +1019,15 @@ async function setStatus(s, status, exit) {
 // Hit TP / Hit SL / time out for running auto signals
 async function watchSignals(list) {
   const bySym = {};
-  for (const s of list) (bySym[s.sym] ??= []).push(s);
-  for (const [sym, sigs] of Object.entries(bySym)) {
-    const m1 = await candles(sym, "1min");
+  for (const s of list) (bySym[s.sym + "|" + (s.src || "TD")] ??= []).push(s);
+  for (const sigs of Object.values(bySym)) {
+    const m1 = await candlesOf(sigs[0], "1min");
     if (!m1.length) continue;
     let m15 = null;
     for (const s of sigs) {
       if (s.wait) { await setStatus(s, "cancelled"); continue; } // an old PR SOP signal that was still waiting
       let path = m1.filter((x) => x.t >= s.time);
-      if (m1[0].t > s.time) path = (m15 ??= await candles(sym, "15min")).filter((x) => x.t >= s.time);
+      if (m1[0].t > s.time) path = (m15 ??= await candlesOf(s, "15min")).filter((x) => x.t >= s.time);
       let hit = null, filled = s.pending ? null : s.filled || s.time;
       const stage0 = s.tpHit || 0;
       for (const x of path) {
@@ -1078,7 +1146,7 @@ async function newsAlert() {
   await db.from("signals").insert({ id: crypto.randomUUID(), data: {
     kind: "Scalping", sym: "XAUUSD", dir, entry: e0, sl: sl0, ...tpPlan("XAUUSD", dir, e0, sl0),
     score, order: "instant", news: "pre", newsAt: t0, note: `🤖 MEEGO AI · News play: ${evs.map((e) => e.title).join(" + ")}`,
-    status: "running", auto: true, time: Date.now(), closedAt: null } });
+    status: "running", auto: true, time: Date.now(), src: srcNow(), closedAt: null } });
 }
 // After a news signal hits SL: trade WITH the spike, entering on a 38% pullback (same lot, never bigger)
 async function newsRecovery() {
@@ -1106,7 +1174,7 @@ async function newsRecovery() {
     await db.from("signals").insert({ id: crypto.randomUUID(), data: {
       kind: "Scalping", sym: s.sym, dir, entry: e0, sl: sl0, ...tpPlan(s.sym, dir, e0, sl0),
       score: 5, order, pending: order === "limit", expire: 2, news: "recovery", note: `🤖 MEEGO AI · Recovery after news spike: follow the spike, enter on the pullback · same lot, never bigger`,
-      status: "running", auto: true, time: Date.now(), closedAt: null } });
+      status: "running", auto: true, time: Date.now(), src: srcNow(), closedAt: null } });
   }
 }
 /* ---------- 9:59 AM setup (Malaysia): follow the 9-10 AM H1 candle when it is big enough and on the trend side of the H1 MA50 ---------- */
@@ -1160,7 +1228,7 @@ async function nineSetup(now = Date.now()) {
   await db.from("signals").insert({ id: crypto.randomUUID(), data: {
     kind: "Intraday", sym: "XAUUSD", dir, entry, sl, ...tpPlan("XAUUSD", dir, entry, sl, NINE_TP), order: "instant", nine: true, trial: true, life: NINE.life,
     note: `🤖 MEEGO AI · 9:59 AM setup: candle 9-10 AM ${dir > 0 ? "bullish" : "bearish"} ${pipsOf(move)} pips, searah trend H1 (MA50) · tutup selepas ${NINE.life} jam`,
-    status: "running", auto: true, time: Date.now(), closedAt: null } });
+    status: "running", auto: true, time: Date.now(), src: srcNow(), closedAt: null } });
 }
 /* ---------- 8 AM break + retest (Malaysia), admin-only trial ---------- */
 // Mark the high and low of the 8-9 AM H1 candle. From 9 AM to 10 AM (the admin wants every entry in the 9 o'clock hour): the first M5 candle
@@ -1207,7 +1275,7 @@ async function eightSetup(now = Date.now()) {
     kind: "Intraday", sym: "XAUUSD", dir, entry, sl, tps: [tp, tp, tp], tp, sl0: sl, tpHit: 0, zone, order: "limit", pending: true,
     expire: Math.max(0.1, (d0 + EIGHT.until * 3600000 - now) / 3600000), setup: "BRK8", trial: true, auto: true, life: EIGHT.life,
     note: `🤖 MEEGO AI · 8 AM break + retest: candle jam 8 ${dir > 0 ? "high" : "low"} ${f(lv)} ditembus (M5 close), limit di level tu tunggu retest · TP 100 · SL 60 · batal 10 pagi kalau tak kena`,
-    status: "running", time: Date.now(), closedAt: null } });
+    status: "running", time: Date.now(), src: srcNow(), closedAt: null } });
 }
 /* ---------- S&D setup for Scalping, Intraday and Swing (gold), the admin's rules ---------- */
 // Must have: a valid unbroken S&D zone, not against a strong trend, room of 1.5R to the next swing, one entry confirmation (engulfing, rejection or CHoCH).
@@ -1543,7 +1611,7 @@ async function snrScan(sym, G, all, kind) {
   if (rp < kk.min || rp > kk.max) return;
   for (const f of ["entry", "sl"]) s[f] = Number(s[f].toFixed(d));
   Object.assign(s, tpPlan(sym, s.dir, s.entry, s.sl, kind === "Swing" ? SWING_TP : kind === "Intraday" ? INTRADAY_TP : TP_PLAN));
-  await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, ...s, status: "running", auto: true, trial: true, time: Date.now(), closedAt: null } });
+  await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, ...s, status: "running", auto: true, trial: true, time: Date.now(), src: srcNow(), closedAt: null } });
 }
 /* ---------- SNR rejection / bounce (gold), admin-only trial ---------- */
 // Admin, 3 Dec 2026: "price reject resistance -> cari sell, reject support -> cari buy", on every timeframe on its own.
@@ -1613,7 +1681,7 @@ async function rejScan(sym, G, all, kind) {
   if (rp < kk.min || rp > kk.max) return;
   for (const f of ["entry", "sl"]) s[f] = Number(s[f].toFixed(d));
   Object.assign(s, tpPlan(sym, s.dir, s.entry, s.sl, kind === "Swing" ? SWING_TP : kind === "Intraday" ? INTRADAY_TP : TP_PLAN));
-  await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, ...s, status: "running", auto: true, trial: true, time: Date.now(), closedAt: null } });
+  await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, ...s, status: "running", auto: true, trial: true, time: Date.now(), src: srcNow(), closedAt: null } });
 }
 /* ---------- Zone King + compression (gold M30), admin-only trial ---------- */
 // From the CMS / Mansor Sapari video "Rahsia Sharp Entry dalam Zone King" (2 Dec 2026):
@@ -1668,7 +1736,7 @@ async function kingScan(sym, G, all) {
       kind: "Intraday", sym, dir: z.dir, entry, sl, ...tpPlan(sym, z.dir, entry, sl, KING_TP), zone: [Number(z.lo.toFixed(d)), Number(z.hi.toFixed(d))], zkey: key,
       order: "limit", pending: true, expire: KING.expire, life: KING.life, setup: "KING", trial: true, auto: true,
       note: `🤖 MEEGO AI · Zone King M30 ${z.dir > 0 ? "demand" : "supply"} ${z.lo.toFixed(2)} - ${z.hi.toFixed(2)} (move away ${KING.imp}x ATR + BOS, fresh) · price compressing into it · limit at the zone edge`,
-      status: "running", time: Date.now(), closedAt: null } });
+      status: "running", time: Date.now(), src: srcNow(), closedAt: null } });
     return;
   }
 }
@@ -1751,7 +1819,7 @@ async function cqScan(sym, G, all, setup) {
       note: cont
         ? `🤖 MEEGO AI · Continuation M15: trend ${s.dir > 0 ? "HH + HL" : "LL + LH"}, last swing ${s.dir > 0 ? "high" : "low"} ${lv} broken, retested and holding`
         : `🤖 MEEGO AI · QM reversal M15: ${s.dir > 0 ? "L" : "H"} ${lv} → ${s.dir > 0 ? "LL" : "HH"} ${q.ll.toFixed(2)} → ${s.dir > 0 ? "HH" : "LL"} ${q.hh.toFixed(2)} broke structure · price back at ${lv} and confirmed`,
-      status: "running", time: Date.now(), closedAt: null } });
+      status: "running", time: Date.now(), src: srcNow(), closedAt: null } });
     return;
   }
 }
@@ -1786,6 +1854,7 @@ async function mapSave(sym, G) {
 }
 // Last saved copy of the candles (no API call); asks for new ones when it is over 20 minutes old
 async function savedCandles(sym, interval) {
+  if (sym === "XAUUSD" && (await goldSource()) === FEED) return candles(sym, interval);
   const { data } = await db.from("price_cache").select("data,fetched_at").eq("key", `${sym.slice(0, 3)}/${sym.slice(3)}|${interval}`).maybeSingle();
   const list = data?.data?.candles;
   if (!Array.isArray(list) || Date.now() - new Date(data.fetched_at).getTime() > 20 * 60000) return candles(sym, interval);
@@ -1794,6 +1863,7 @@ async function savedCandles(sym, interval) {
 async function autoScan() {
   const cfg = await settings();
   if (cfg.auto_scan === "off") return;
+  if (marketOpen(new Date(), "XAUUSD") && goldOpen(Date.now()) && goldOpen(Date.now() - 15 * 60000)) await sourceNews(cfg).catch((e) => console.error("source news", e));
   const { data } = await db.from("signals").select("id,data").order("updated_at", { ascending: false }).limit(300);
   const all = (data ?? []).map((r) => ({ id: r.id, ...r.data })).filter((s) => s && s.sym);
   const running = all.filter((s) => s.status === "running" && s.auto);
@@ -1843,7 +1913,7 @@ async function autoScan() {
       } else s.order = "instant";
       for (const k of ["entry", "sl"]) s[k] = Number(s[k].toFixed(digits(sym)));
       Object.assign(s, tpPlan(sym, s.dir, s.entry, s.sl, own && kind === "Swing" ? SWING_TP : snd && kind === "Intraday" ? INTRADAY_TP : TP_PLAN));
-      await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, ...s, status: "running", auto: true, ...(TRIAL.includes(kind) ? { trial: true } : {}), time: Date.now(), closedAt: null } });
+      await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, ...s, status: "running", auto: true, ...(TRIAL.includes(kind) ? { trial: true } : {}), time: Date.now(), src: srcNow(), closedAt: null } });
     }
     if (snd) for (const kind of ["Swing", "Scalping", "Intraday"]) await snrScan(sym, sndG, all, kind).catch((e) => console.error("SNR breakout failed", kind, e));
     if (snd) for (const kind of ["Swing", "Scalping", "Intraday"]) await rejScan(sym, sndG, all, kind).catch((e) => console.error("SNR rejection failed", kind, e));
@@ -2125,7 +2195,7 @@ async function eaFile(name) {
   return Uint8Array.from(atob(data.b64.replace(/\s/g, "")), (ch) => ch.charCodeAt(0));
 }
 // One line per signal: S|id|kind|news|sym|dir|order|status|pending|entry|sl|tp1|tp2|tp3|tpHit|slNow|time|expireH|filled|zoneLow|zoneHigh|lifeH|ready
-/* ---------- broker prices: the ADMIN's EA sends its broker's gold candles and price (step 1: only stored and compared, no signal uses them yet) ---------- */
+/* ---------- broker prices: the ADMIN's EA sends its broker's gold candles and price (used for signals only after /data on, see goldSource) ---------- */
 // Every broker is kept apart in price_cache: "JM|XAU/USD|1min", "HFM|XAU/USD|price", ...
 const BROKERS = [["JM", /just\s*(global\s*)?markets?/i, "JustMarkets"], ["HFM", /hfm|hf\s*markets|hotforex/i, "HFM"]];
 const brokerOf = (name) => BROKERS.find((b) => b[1].test(String(name || "")))?.[0] ?? null;
@@ -2199,11 +2269,24 @@ function compareCandles(A, B, step, now) {
   const wick = p.map(([x, y]) => Math.max(Math.abs(x.h - y.h), Math.abs(x.l - y.l))).sort((x, y) => x - y), P = (v) => Math.round(v * 100) / 10;
   return { n: p.length, close: P(gap(p)), bias: P(med(p.map(([x, y]) => x.c - y.c))), wick: P(med(wick)), wick95: P(wick[Math.floor(wick.length * 0.95)]), max: P(wick.at(-1)), miss, inside: inside.length, shift };
 }
-async function cmdData(chatId) {
+async function cmdData(chatId, opt = "") {
+  if (opt === "off") {
+    await db.from("app_settings").upsert([{ key: "data_source", value: "twelve" }, { key: "data_src_now", value: "TD" }]); GS.at = 0;
+    return send(chatId, "✅ Signals use <b>Twelve Data</b> only.");
+  }
+  if (opt === "on") { // only when the two sources agree and their clocks match
+    const { data } = await db.from("price_cache").select("key,data").in("key", [`${FEED}|XAU/USD|1min`, "XAU/USD|1min"]), get = (k) => (data ?? []).find((r) => r.key === k)?.data?.candles;
+    const A = get(`${FEED}|XAU/USD|1min`), B = get("XAU/USD|1min"), r = A && B ? compareCandles(A, B, 60000, Date.now()) : { n: 0 };
+    if (r.n < 300 || r.shift || r.close > 15) return send(chatId, `⚠️ Not switched: ${r.n < 300 ? "not enough JustMarkets candles yet" : r.shift ? `the clocks differ by ${r.shift} h` : `prices are ${r.close} pips apart`}. Signals still use Twelve Data.`);
+    await db.from("app_settings").upsert({ key: "data_source", value: "broker" }); GS.at = 0;
+    const src = await goldSource();
+    return send(chatId, `✅ <b>Broker data is on.</b>\nMT5 on = JustMarkets prices. MT5 or PC off = Twelve Data, by itself.\nIn use now: <b>${src === FEED ? "JustMarkets" : "Twelve Data"}</b>\n\n<code>/data off</code> goes back to Twelve Data only.`);
+  }
+  const { data: ds } = await db.from("app_settings").select("value").eq("key", "data_source").maybeSingle(), isOn = ds?.value === "broker", used = await goldSource();
   const now = Date.now(), keys = BROKERS.flatMap((b) => ["1min", "15min", "1h", "price"].map((i) => `${b[0]}|XAU/USD|${i}`)).concat(["1min", "15min", "1h"].map((i) => `XAU/USD|${i}`));
   const { data } = await db.from("price_cache").select("key,data").in("key", keys);
   const C = new Map((data ?? []).map((r) => [r.key, r.data])), ago = (t) => { const s = Math.max(0, Math.round((now - t) / 1000)); return s < 120 ? s + " s" : s < 7200 ? Math.round(s / 60) + " min" : Math.round(s / 3600) + " h"; };
-  const out = ["📡 <b>DATA BROKER vs TWELVE DATA</b>", "<i>Signals still use Twelve Data.</i>"];
+  const out = ["📡 <b>DATA BROKER vs TWELVE DATA</b>", `In use now: <b>${used === FEED ? "JustMarkets" : "Twelve Data"}</b> · broker data ${isOn ? "ON (<code>/data off</code>)" : "OFF (<code>/data on</code>)"}`];
   for (const [id, , name] of BROKERS) {
     const m1 = C.get(`${id}|XAU/USD|1min`), pr = C.get(`${id}|XAU/USD|price`);
     if (!m1) { out.push("", `⚪ <b>${name}</b>: no data yet`); continue; }
@@ -2450,7 +2533,7 @@ async function cmdAdmin(chatId, a, text) {
       "<code>/testsignal buy|sell scalping|intraday|swing [limit]</code> EA test signal (only you get it) · <code>/testend</code> closes it",
       "<code>/post SELL XAUUSD 4129 4119 4140 swing Sell area, wait for price</code> swing (Ultimate only) with a note",
       "<code>/close tp</code> · <code>/close sl</code> · <code>/close be</code> closes the latest running signal (add a pair to choose: <code>/close tp XAUUSD</code>)",
-      "<code>/data</code> broker prices from your EA compared with Twelve Data",
+      "<code>/data</code> broker prices from your EA compared with Twelve Data · <code>/data on</code> / <code>off</code> uses them for signals",
       "",
       "<b>Payments</b>",
       "<code>/setbank Bank | Account holder name | Account number</code> where customers transfer (replaces all)",
@@ -2487,7 +2570,7 @@ async function cmdAdmin(chatId, a, text) {
     await db.from("telegram_users").update({ tier: null, plan_end: null }).eq("chat_id", u.chat_id);
     return send(chatId, `✅ ${esc(nameOf(u))}'s plan has been ended.`);
   }
-  if (cmd === "/data") return cmdData(chatId);
+  if (cmd === "/data") return cmdData(chatId, (parts[1] || "").toLowerCase());
   if (cmd === "/customers") return cmdCustomers(chatId);
   if (cmd === "/autoscan") {
     const opt = (parts[1] || "").toLowerCase();
@@ -2508,7 +2591,7 @@ async function cmdAdmin(chatId, a, text) {
     const dir = side === "BUY" ? 1 : side === "SELL" ? -1 : 0;
     if (!dir || !/^[A-Z0-9]{3,10}$/.test(sym) || ![entry, tp, sl].every(Number.isFinite)) return send(chatId, "Format: <code>/post BUY XAUUSD entry tp sl [scalp|swing] [note]</code>");
     if (dir > 0 ? !(tp > entry && sl < entry) : !(tp < entry && sl > entry)) return send(chatId, dir > 0 ? "For BUY, TP must be above entry and SL below it." : "For SELL, TP must be below entry and SL above it.");
-    const { error } = await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, dir, entry, tp, sl, note, status: "running", time: Date.now(), closedAt: null } });
+    const { error } = await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, dir, entry, tp, sl, note, status: "running", time: Date.now(), src: srcNow(), closedAt: null } });
     return send(chatId, error ? "Couldn't save the signal: " + esc(error.message) : "✅ Signal posted. Members are being notified.");
   }
   // A made-up signal at the current price, only for the admin, to check the EA (zone lines, entry, TPs). Not counted anywhere.
@@ -2526,7 +2609,7 @@ async function cmdAdmin(chatId, a, text) {
     const e = useLimit ? edge : live, entry = r2(e), sl = r2((dir > 0 ? zq.bot : zq.top) - dir * 0.25 * a), z = [r2(zq.bot), r2(zq.top)], zkey = "Z" + zq.t + dir;
     const { error } = await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym: "XAUUSD", dir, entry, sl, ...tpPlan("XAUUSD", dir, entry, sl, kind === "Swing" ? SWING_TP : kind === "Intraday" ? INTRADAY_TP : TP_PLAN), zone: z, zkey,
       order: useLimit ? "limit" : "instant", ...(useLimit ? { pending: true, expire: 1 } : {}), life: 1, test: true, trial: true, auto: true,
-      note: `EA TEST · real ${dir > 0 ? "demand" : "supply"} zone ${tf === "1h" ? "H1" : "M15"} ${z[0].toFixed(2)} - ${z[1].toFixed(2)} (price left it by ${((Math.max(...Z.slice(Z.findIndex((x) => x.t === zq.t) + 1, Z.findIndex((x) => x.t === zq.t) + 5).map((x) => (x.c - Z.find((y) => y.t === zq.t).c) * dir))) / a).toFixed(1)}x ATR) · not a full setup, no confirmation · closes after 1 hour`, status: "running", time: Date.now(), closedAt: null } });
+      note: `EA TEST · real ${dir > 0 ? "demand" : "supply"} zone ${tf === "1h" ? "H1" : "M15"} ${z[0].toFixed(2)} - ${z[1].toFixed(2)} (price left it by ${((Math.max(...Z.slice(Z.findIndex((x) => x.t === zq.t) + 1, Z.findIndex((x) => x.t === zq.t) + 5).map((x) => (x.c - Z.find((y) => y.t === zq.t).c) * dir))) / a).toFixed(1)}x ATR) · not a full setup, no confirmation · closes after 1 hour`, status: "running", time: Date.now(), src: srcNow(), closedAt: null } });
     return send(chatId, error ? "Couldn't save the test signal: " + esc(error.message) : `🧪 Test ${kind} ${dir > 0 ? "BUY" : "SELL"}${useLimit ? " LIMIT" : ""} sent on a real zone ${z[0]} - ${z[1]}. The EA should react within about 30 seconds. Send /testend to close it.`);
   }
   if (cmd === "/testend") {
