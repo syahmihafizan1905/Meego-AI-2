@@ -410,11 +410,12 @@ async function cmdStrategy(chatId) {
     "• Zone fresh yang harga lari sangat kuat (≥ 3× ATR + BOS). Harga datang balik perlahan (compression: candle kecil bertindih).",
     "• Limit di tepi zone, SL luar zone, TP 1R/2R/3R. Backtest 6 bulan: 15 trade, TP1 67%, +8R.",
     "",
-    "<b>4d. ➡️ Continuation M15</b> (baru · Jutsu verse)",
+    "<b>4d. ➡️ Continuation M15</b> = entry kedua",
+    "• Mesti ada setup pertama dulu (SNR, S&amp;D, Rejection atau QM) arah sama dalam 24 jam, dan dah kena TP1. Kalau ada setup baru arah bertentangan, tak masuk.",
     "• Trend HH + HL. High terakhir ditembus (close), harga retest dalam 3 candle, candle pengesahan → entry. SL bawah level/wick.",
     "<b>4e. 🔄 QM Reversal M15</b> (baru · Jutsu verse)",
     "• L → H → LL (sapu bawah L) → HH (tutup tembus H). Harga balik ke paras L, candle pengesahan → entry. SL bawah wick retest. TP 1R/2R/3R.",
-    "• Backtest 20 bulan: QM +9.7R (130 trade), Continuation +35.6R (203 trade).",
+    "• Backtest 20 bulan: QM +9.7R (130 trade). Continuation sebagai entry kedua, 12 bulan: 47 trade, TP1 49%, +410 pips.",
     "",
     "<b>5. S&amp;D zone (Supply &amp; Demand)</b>",
     "• Zone = candle base kecil, lepas tu harga lari kuat (≥ 1.3× ATR dalam 1–3 candle). Zone mesti belum ditembus (close).",
@@ -1755,7 +1756,7 @@ async function kingScan(sym, G, all) {
 //   Confirmation version, MT5 gold M15: 6 months 41 trades TP1 51% +6.3R; 20 months 130 trades +9.7R (the limit-at-L version made more: +14.8R / +24R).
 // TP 1R / 2R / 3R, stop 30-200 pips, limit cancelled after 12 h, trade closed after 24 h, one running per setup, 1 h between trades.
 // MT5 gold M15, 3 pips spread: 20 months (M15 fills) QM +24.0R (195), CONT +35.6R (203); last 6 months (M5 fills) QM +14.8R (59, TP1 59%), CONT +13.7R (66).
-const CQ = { tf: 15, life: 24, expire: 12, min: 30, max: 200, win: 20, near: 0.2, cool: 1, CONT: { piv: 4 }, QM: { piv: 3 } };
+const CQ = { tf: 15, first: 24, life: 24, expire: 12, min: 30, max: 200, win: 20, near: 0.2, cool: 1, CONT: { piv: 4 }, QM: { piv: 3 } };
 const CQ_TP = [[1, 0, Infinity], [2, 0, Infinity], [3, 0, Infinity]];
 function cqAtr(c, i, n = 14) { let s = 0; for (let j = i - n + 1; j <= i; j++) s += c[j].h - c[j].l; return s / n; }
 function cqPivots(C, i, piv) {
@@ -1782,7 +1783,7 @@ function contSetups(C) {
     if (r < 0 || after.length - r > 3) continue;
     const L0 = C[i]; if ((L0.c - L0.o) * dir <= 0 || (L0.c - s.v) * dir <= 0) continue;
     const ext = dir > 0 ? Math.min(...after.slice(r).map((x) => x.l)) : Math.max(...after.slice(r).map((x) => x.h));
-    out.push({ dir, entry: null, sl: (dir > 0 ? Math.min(ext, s.v) : Math.max(ext, s.v)) - dir * 0.25 * a, key: "C" + C[s.i].t + dir, lvl: s.v });
+    out.push({ dir, entry: null, sl: (dir > 0 ? Math.min(ext, s.v) : Math.max(ext, s.v)) - dir * 0.25 * a, key: "C" + C[s.i].t + dir, lvl: s.v, bt: C[b].t, rt: after[r].t });
   }
   return out;
 }
@@ -1805,6 +1806,15 @@ function qmSetups(C) {
   }
   return out;
 }
+// Continuation = the SECOND entry (admin, 16 Dec 2026: "first ade setup sell, price da gerak, pastu kalau ade setup continuation baru masuk, sama arah, ikut trend"):
+// the first setup (SNR, S&D, rejection or QM signal, same direction, last `first` hours) has already hit TP1, the continuation breakout came after it,
+// and no newer first setup points the other way. Returns that first signal or null.
+// MT5 gold M15, 12 months: 115 trades TP1 51% +549 pips (+9.5R) on its own -> 47 trades TP1 49% +410 pips (+5.0R) as a second entry.
+function firstSetup(all, sym, q, now = Date.now()) {
+  const a = all.filter((s) => s.sym === sym && s.auto && !s.test && !s.nine && !s.news && (!s.setup || ["SNR", "REJ", "QM"].includes(s.setup)) && s.kind !== "SOP" && s.status !== "cancelled" && !s.pending && now - s.time <= CQ.first * 3600000);
+  const f = a.filter((s) => s.dir === q.dir && s.tps && (s.tpHit || 0) >= 1 && q.bt + CQ.tf * 60000 > s.time).sort((x, y) => y.time - x.time)[0];
+  return f && !a.some((s) => s.dir !== q.dir && s.time > f.time) ? f : null;
+}
 async function cqScan(sym, G, all, setup) {
   const mine = all.filter((s) => s.setup === setup && s.sym === sym && !s.test);
   if (mine.some((s) => s.status === "running")) return;
@@ -1813,6 +1823,8 @@ async function cqScan(sym, G, all, setup) {
   const used = new Set(mine.map((s) => s.zkey)), d = digits(sym), p = pip(sym);
   for (const q of setup === "QM" ? qmSetups(C) : contSetups(C)) {
     if (used.has(q.key)) continue;
+    const first = setup === "CONT" ? firstSetup(all, sym, q) : null;
+    if (setup === "CONT" && !first) continue; // no first setup that already moved: no continuation
     const s = { dir: q.dir, entry: q.entry ?? C[C.length - 1].c, sl: q.sl };
     if (q.entry == null && !(await reprice(s, sym))) continue; // continuation: market entry at the live price
     const rp = Math.abs(s.entry - s.sl) / p;
@@ -1821,9 +1833,9 @@ async function cqScan(sym, G, all, setup) {
     const lv = Number(q.lvl.toFixed(d)), cont = setup === "CONT"; // both enter at market after the confirmation candle
     await db.from("signals").insert({ id: crypto.randomUUID(), data: {
       kind: "Intraday", sym, ...s, ...tpPlan(sym, s.dir, s.entry, s.sl, CQ_TP), zkey: q.key, level: lv,
-      order: "instant", life: CQ.life, setup, trial: true, auto: true,
+      order: "instant", life: CQ.life, setup, trial: true, auto: true, ...(cont ? { bt: q.bt, rt: q.rt, first: first.id ?? null } : {}),
       note: cont
-        ? `🤖 MEEGO AI · Continuation M15: trend ${s.dir > 0 ? "HH + HL" : "LL + LH"}, last swing ${s.dir > 0 ? "high" : "low"} ${lv} broken, retested and holding`
+        ? `🤖 MEEGO AI · Continuation M15: trend ${s.dir > 0 ? "HH + HL" : "LL + LH"}, last swing ${s.dir > 0 ? "high" : "low"} ${lv} broken, retested and holding · second entry after the ${first.setup === "SNR" ? "SNR breakout" : first.setup === "REJ" ? "SNR rejection" : first.setup === "QM" ? "QM" : "S&D"} ${s.dir > 0 ? "BUY" : "SELL"} at ${px(first.entry, sym)} (TP${first.tpHit} hit)`
         : `🤖 MEEGO AI · QM reversal M15: ${s.dir > 0 ? "L" : "H"} ${lv} → ${s.dir > 0 ? "LL" : "HH"} ${q.ll.toFixed(2)} → ${s.dir > 0 ? "HH" : "LL"} ${q.hh.toFixed(2)} broke structure · price back at ${lv} and confirmed`,
       status: "running", time: Date.now(), src: srcNow(), closedAt: null } });
     return;
@@ -2773,7 +2785,7 @@ async function signalChart(s) {
   const label = s.test ? "EA TEST" : s.setup === "SNR" ? "SNR " + s.kind.toUpperCase() : s.setup === "REJ" ? "REJECTION " + s.kind.toUpperCase() : s.setup === "BRK8" ? "8 AM BREAK" : s.setup === "KING" ? "ZONE KING" : s.setup === "QM" ? "QM REVERSAL" : s.setup === "CONT" ? "CONTINUATION" : s.nine ? "9:59 AM SETUP" : s.news === "pre" ? "NEWS" : s.news === "recovery" ? "RECOVERY" : s.kind.toUpperCase();
   const opts = {
     candles: list, dir: s.dir, entry: s.entry, sl: s.sl0 ?? s.sl, tps: s.tps || [s.tp], zone: Array.isArray(s.zone) && s.setup !== "SNR" && s.setup !== "REJ" ? s.zone : null, zoneFrom: zt, tf: min, digits: digits(s.sym),
-    snr: (s.setup === "SNR" || s.setup === "REJ") && Array.isArray(s.zone) ? { key: s.level ?? (s.zone[0] + s.zone[1]) / 2, levels: s.levels || [], zone: s.zone, bt: s.bt, rt: s.rt, from: s.lvFrom, rej: s.setup === "REJ" } : null,
+    snr: ((s.setup === "SNR" || s.setup === "REJ") && Array.isArray(s.zone)) || (s.setup === "CONT" && s.bt && s.level) ? { key: s.level ?? (s.zone[0] + s.zone[1]) / 2, levels: s.levels || [], zone: s.zone, bt: s.bt, rt: s.rt, from: s.lvFrom, rej: s.setup === "REJ" } : null,
     title: `${label} ${word} ${s.sym}`, sub: `${min === 60 ? "H1" : "M15"} · ${my.toISOString().slice(0, 10).split("-").reverse().join("/")} ${my.toISOString().slice(11, 16)} MYT${why ? " · " + why.slice(0, 90) : ""}`,
   };
   const svg = chartSvg(opts);
