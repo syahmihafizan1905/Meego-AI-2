@@ -4,7 +4,7 @@
 //|  Get your key by sending /ea to the bot.                          |
 //+------------------------------------------------------------------+
 #property copyright "MEEGO AI"
-#property version   "1.33"
+#property version   "1.34"
 #property description "Copies MEEGO AI gold signals into MT5: draws the zone, enters while price is in it, TP1/TP2/TP3,"
 #property description "locks profit (+50 pips: SL +20, +100 pips: closes half, SL +50), removes a zone once it is no longer valid."
 #property description "Tools > Options > Expert Advisors > Allow WebRequest for the MEEGO URL first."
@@ -40,6 +40,7 @@ input int    InpZoneShade     = 30;        // Box strength (10 = faint, 100 = so
 input bool   InpMapZones      = true;      // Draw the bot's current S&D zones (M15, H1, H4)
 input bool   InpMapLevels     = true;      // Draw the bot's current SNR lines (M15, H1, H4, D1): red above price, blue below
 input int    InpPollSec       = 30;        // Check for signals every N seconds
+input bool   InpSendData      = true;      // Admin only: send this broker's gold prices to the bot
 input long   InpMagic         = 771905;    // Magic number
 input int    InpSlippage      = 50;        // Max slippage (points)
 input string InpUrl           = "https://euoqlrwlzxzszgzqhakv.supabase.co/functions/v1/telegram"; // MEEGO feed URL
@@ -66,6 +67,8 @@ struct MapZ { int tf, dir; double lo, hi; long t; };
 struct MapL { int tf, n; double v; long t; };
 MapZ     g_mz[];
 MapL     g_ml[];
+bool     g_admin = false;   // the bot says this key is the admin's
+string   g_data  = "";      // last answer to the prices sent
 datetime g_fetched = 0;   // last time the feed was read (local clock)
 ulong    g_work    = 0;
 #define  PIP 0.1
@@ -749,10 +752,77 @@ void Work()
   }
 
 //+------------------------------------------------------------------+
+// Prices for the bot (admin's key only, the bot refuses any other key). Never touches a trade.
+string Letters(string s)
+  {
+   string r = "";
+   for(int i = 0; i < StringLen(s); i++)
+     {
+      ushort c = StringGetCharacter(s, i);
+      if((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) r += ShortToString(c);
+     }
+   return(r);
+  }
+long UtcOffset() { return((long)MathRound(((double)TimeTradeServer() - (double)TimeGMT()) / 1800.0) * 1800); }   // server clock - UTC, seconds
+string PriceQuery()
+  {
+   if(!g_admin || !InpSendData) return("");
+   MqlTick k;
+   if(!SymbolInfoTick(g_sym, k) || k.bid <= 0) return("");
+   long age = (long)MathMax(0, (double)(TimeTradeServer() - k.time));
+   return("&b=" + Letters(AccountInfoString(ACCOUNT_COMPANY)) + "&bid=" + DoubleToString(k.bid, _DigitsOf()) + "&ask=" + DoubleToString(k.ask, _DigitsOf()) + "&age=" + IntegerToString(age));
+  }
+int _DigitsOf() { return((int)SymbolInfoInteger(g_sym, SYMBOL_DIGITS)); }
+bool AddCandles(string &body, string name, ENUM_TIMEFRAMES tf, int count)
+  {
+   MqlRates r[];
+   ArraySetAsSeries(r, false);
+   int n = CopyRates(g_sym, tf, 0, count, r), dg = _DigitsOf();
+   if(n < 50) return(false);   // history still loading: next time
+   long off = UtcOffset();
+   body += name + "|";
+   for(int i = 0; i < n; i++)
+      body += IntegerToString((long)r[i].time - off) + "," + DoubleToString(r[i].open, dg) + "," + DoubleToString(r[i].high, dg) + "," + DoubleToString(r[i].low, dg) + "," + DoubleToString(r[i].close, dg) + ";";
+   body += "\n";
+   return(true);
+  }
+void SendData()
+  {
+   static datetime t1 = 0, t15 = 0, t60 = 0;
+   if(!g_admin || !InpSendData || !TerminalInfoInteger(TERMINAL_CONNECTED)) return;
+   datetime now = TimeLocal();
+   if(now - t1 < 110) return;                                   // M1 every 2 minutes, M15 every 5, H1 every 15
+   if((long)TimeTradeServer() - SymbolInfoInteger(g_sym, SYMBOL_TIME) > 600) { g_data = "market closed"; return; }
+   string body = "MEEGO1|" + AccountInfoString(ACCOUNT_COMPANY) + "|" + AccountInfoString(ACCOUNT_SERVER) + "|" + g_sym + "\n";
+   bool m1 = AddCandles(body, "1min", PERIOD_M1, 2000), m15 = false, h1 = false;
+   if(now - t15 >= 290) m15 = AddCandles(body, "15min", PERIOD_M15, 500);
+   if(now - t60 >= 890) h1 = AddCandles(body, "1h", PERIOD_H1, 2000);
+   t1 = now;
+   if(!m1 && !m15 && !h1) { g_data = "loading history"; return; }
+   char   data[], res[];
+   string hdrs;
+   int    len = StringToCharArray(body, data, 0, WHOLE_ARRAY, CP_UTF8);
+   if(len > 1) ArrayResize(data, len - 1);                      // without the closing zero
+   ResetLastError();
+   int code = WebRequest("POST", InpUrl + "?feed=" + InpKey, "Content-Type: text/plain\r\n", 5000, data, res, hdrs);
+   string ans = code > 0 ? CharArrayToString(res, 0, WHOLE_ARRAY, CP_UTF8) : "error " + IntegerToString(GetLastError());
+   if(code == 200 && StringFind(ans, "OK|") == 0)
+     {
+      if(m15) t15 = now;
+      if(h1) t60 = now;
+      g_data = "sent " + TimeToString(now, TIME_MINUTES | TIME_SECONDS);
+     }
+   else
+     {
+      g_data = ans;
+      Print("MEEGO AI EA: prices not accepted: " + ans);
+     }
+  }
+//+------------------------------------------------------------------+
 void OnTimer()
   {
    if(InpKey == "") { Comment("MEEGO AI EA: paste your EA key in the Inputs (send /ea in the bot)."); return; }
-   string url = InpUrl + "?ea=" + InpKey;
+   string url = InpUrl + "?ea=" + InpKey + PriceQuery();
    char   data[], res[];
    string hdrs;
    ResetLastError();
@@ -775,6 +845,7 @@ void OnTimer()
       Work();
       return;
      }
+   g_admin = (StringFind(lines[0], "|ADMIN") > 0);
    ArrayResize(g_sigs, 0);
    ArrayResize(g_mz, 0);
    ArrayResize(g_ml, 0);
@@ -810,12 +881,13 @@ void OnTimer()
    Work();
    DrawZones();
    DrawMap();
+   SendData();
    int waiting = 0;
    int sopWait = 0;
    for(int i = 0; i < ArraySize(g_sigs); i++)
       if(g_sigs[i].status == "running" && !GlobalVariableCheck(GvDone(g_sigs[i].id8))) { waiting++; if(g_sigs[i].ready == 0) sopWait++; }
    g_status = "connected - " + IntegerToString(ArraySize(g_sigs)) + " signals in feed - " + IntegerToString(waiting) + " waiting for entry" + (sopWait > 0 ? " (" + IntegerToString(sopWait) + " PR SOP: dashboard not ready)" : "") + " - " + IntegerToString(OpenSignalCount()) + " open - checked " + TimeToString(TimeLocal(), TIME_MINUTES | TIME_SECONDS);
    string lotTxt = InpFixedLot > 0 ? IntegerToString(InpLayers) + " x " + DoubleToString(InpFixedLot, 2) + " lot" : "risk " + DoubleToString(InpRiskPct, 2) + "%";
-   Comment("MEEGO AI EA 1.33 (" + g_sym + ", " + lotTxt + (TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED) ? "" : ", ALGO TRADING IS OFF") + "): " + g_status);
+   Comment("MEEGO AI EA 1.34 (" + g_sym + ", " + lotTxt + (TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED) ? "" : ", ALGO TRADING IS OFF") + "): " + g_status + (g_admin && InpSendData ? "\nPrices to the bot: " + g_data : ""));
   }
 //+------------------------------------------------------------------+

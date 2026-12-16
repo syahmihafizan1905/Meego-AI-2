@@ -2125,13 +2125,107 @@ async function eaFile(name) {
   return Uint8Array.from(atob(data.b64.replace(/\s/g, "")), (ch) => ch.charCodeAt(0));
 }
 // One line per signal: S|id|kind|news|sym|dir|order|status|pending|entry|sl|tp1|tp2|tp3|tpHit|slNow|time|expireH|filled|zoneLow|zoneHigh|lifeH|ready
-async function eaFeed(key) {
+/* ---------- broker prices: the ADMIN's EA sends its broker's gold candles and price (step 1: only stored and compared, no signal uses them yet) ---------- */
+// Every broker is kept apart in price_cache: "JM|XAU/USD|1min", "HFM|XAU/USD|price", ...
+const BROKERS = [["JM", /just\s*(global\s*)?markets?/i, "JustMarkets"], ["HFM", /hfm|hf\s*markets|hotforex/i, "HFM"]];
+const brokerOf = (name) => BROKERS.find((b) => b[1].test(String(name || "")))?.[0] ?? null;
+const BTF = { "1min": 60000, "15min": 900000, "1h": 3600000 };
+function usSummer(t) {
+  const y = new Date(t).getUTCFullYear(), sun = (mo, n) => { const d = new Date(Date.UTC(y, mo, 1)); return Date.UTC(y, mo, 1 + ((7 - d.getUTCDay()) % 7) + 7 * (n - 1)); };
+  return t >= sun(2, 2) + 7 * 3600000 && t < sun(10, 1) + 6 * 3600000;
+}
+// The EA turns server time into UTC with TODAY's clock difference. Candles from before the last US clock change can be an hour out:
+// move those by the hour that puts gold's daily break (17:00 New York) back in its place.
+function fixClock(list, now) {
+  const s0 = usSummer(now), old = list.filter((x) => usSummer(x.t) !== s0);
+  if (old.length < 100) return list;
+  const bad = (h) => old.filter((x) => !goldOpen(x.t + h * 3600000)).length;
+  const h = [0, -1, 1].sort((x, y) => bad(x) - bad(y))[0];
+  if (!h) return list;
+  const by = new Map(list.map((x) => (usSummer(x.t) !== s0 ? { ...x, t: x.t + h * 3600000 } : x)).map((x) => [x.t, x]));
+  return [...by.values()].sort((x, y) => x.t - y.t);
+}
+// "MEEGO1|company|server|symbol" then one line per timeframe: "1min|utc seconds,open,high,low,close;..."
+function parseBroker(body, now) {
+  const lines = String(body).split("\n").map((l) => l.trim()).filter(Boolean), h = (lines[0] || "").split("|");
+  if (h[0] !== "MEEGO1") return { err: "bad format" };
+  const b = brokerOf(h[1]) ?? brokerOf(h[2]);
+  if (!b) return { err: "broker not supported: " + String(h[1]).slice(0, 40) };
+  if (!/^XAUUSD/i.test(h[3] || "")) return { err: "not gold" };
+  const out = {};
+  for (const l of lines.slice(1)) {
+    const i = l.indexOf("|"), iv = l.slice(0, i), step = BTF[iv];
+    if (!step) continue;
+    const list = l.slice(i + 1).split(";").filter(Boolean).slice(-2500).map((r) => { const v = r.split(",").map(Number); return { t: v[0] * 1000, o: v[1], h: v[2], l: v[3], c: v[4] }; });
+    const ok = list.length >= 50 && list.every((x, k) => [x.t, x.o, x.h, x.l, x.c].every((v) => Number.isFinite(v) && v > 0) && x.t % step === 0 &&
+      x.h >= Math.max(x.o, x.c) && x.l <= Math.min(x.o, x.c) && (!k || x.t > list[k - 1].t) && x.t < now + 120000);
+    if (!ok) return { err: "bad candles " + iv };
+    out[iv] = fixClock(list, now);
+  }
+  return Object.keys(out).length ? { b, server: String(h[2]).slice(0, 60), sym: String(h[3]).slice(0, 20), out } : { err: "no candles" };
+}
+async function brokerFeed(key, req) {
+  const txt = (body, status = 200) => new Response(body, { status, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+  if (!/^[a-f0-9]{32}$/.test(String(key || ""))) return txt("ERR|bad key", 403);
+  const { data: u } = await db.from("telegram_users").select("is_admin").eq("ea_key", key).maybeSingle();
+  if (!u?.is_admin) return txt("ERR|not allowed", 403); // a customer's EA can never change the prices
+  if (Number(req.headers.get("content-length") || 0) > 800000) return txt("ERR|too big", 413);
+  const body = await req.text();
+  if (body.length > 800000) return txt("ERR|too big", 413);
+  const now = Date.now(), p = parseBroker(body, now);
+  if (p.err) return txt("ERR|" + p.err, 400);
+  const at = new Date(now).toISOString();
+  const { error } = await db.from("price_cache").upsert(Object.entries(p.out).map(([iv, candles]) => ({ key: `${p.b}|XAU/USD|${iv}`, data: { symbol: p.sym, server: p.server, interval: iv, candles, at: now }, fetched_at: at })));
+  return error ? txt("ERR|not saved", 500) : txt(`OK|${p.b}|${Object.keys(p.out).join(",")}`);
+}
+// The live price comes along with the admin EA's normal signal check (every ~30 s), so it costs no extra request
+async function brokerPrice(q) {
+  const b = brokerOf(q.get("b")), bid = Number(q.get("bid")), ask = Number(q.get("ask")), age = Number(q.get("age"));
+  if (!b || !(bid > 0) || !(ask >= bid) || ask - bid > 5 || !(age >= 0 && age < 120)) return;
+  await db.from("price_cache").upsert({ key: `${b}|XAU/USD|price`, data: { bid, ask, at: Date.now() - age * 1000 }, fetched_at: new Date().toISOString() });
+}
+// Finished candles both sources have: how far apart they are, in pips. shift: hours that fit better than 0 = a clock problem
+function compareCandles(A, B, step, now) {
+  const done = (c) => new Map(c.filter((x) => x.t + step <= now - 60000 && goldOpen(x.t)).map((x) => [x.t, x])), a = done(A), b = done(B);
+  const med = (v) => { const s = [...v].sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : 0; };
+  const at = (h) => { const p = []; for (const [t, x] of a) { const y = b.get(t + h * 3600000); if (y) p.push([x, y]); } return p; };
+  const gap = (p) => med(p.map(([x, y]) => Math.abs(x.c - y.c)));
+  const p = at(0);
+  if (p.length < 30) return { n: p.length };
+  const from = Math.max([...a.keys()][0], [...b.keys()][0]), to = Math.min([...a.keys()].at(-1), [...b.keys()].at(-1));
+  const inside = [...b.keys()].filter((t) => t >= from && t <= to), miss = inside.filter((t) => !a.has(t)).length;
+  let shift = 0;
+  for (const h of [-3, -2, -1, 1, 2, 3]) { const q = at(h); if (q.length >= 30 && gap(q) < 0.5 * gap(at(shift))) shift = h; }
+  const wick = p.map(([x, y]) => Math.max(Math.abs(x.h - y.h), Math.abs(x.l - y.l))).sort((x, y) => x - y), P = (v) => Math.round(v * 100) / 10;
+  return { n: p.length, close: P(gap(p)), bias: P(med(p.map(([x, y]) => x.c - y.c))), wick: P(med(wick)), wick95: P(wick[Math.floor(wick.length * 0.95)]), max: P(wick.at(-1)), miss, inside: inside.length, shift };
+}
+async function cmdData(chatId) {
+  const now = Date.now(), keys = BROKERS.flatMap((b) => ["1min", "15min", "1h", "price"].map((i) => `${b[0]}|XAU/USD|${i}`)).concat(["1min", "15min", "1h"].map((i) => `XAU/USD|${i}`));
+  const { data } = await db.from("price_cache").select("key,data").in("key", keys);
+  const C = new Map((data ?? []).map((r) => [r.key, r.data])), ago = (t) => { const s = Math.max(0, Math.round((now - t) / 1000)); return s < 120 ? s + " s" : s < 7200 ? Math.round(s / 60) + " min" : Math.round(s / 3600) + " h"; };
+  const out = ["📡 <b>DATA BROKER vs TWELVE DATA</b>", "<i>Signals still use Twelve Data.</i>"];
+  for (const [id, , name] of BROKERS) {
+    const m1 = C.get(`${id}|XAU/USD|1min`), pr = C.get(`${id}|XAU/USD|price`);
+    if (!m1) { out.push("", `⚪ <b>${name}</b>: no data yet`); continue; }
+    out.push("", `${now - m1.at < 10 * 60000 ? "🟢" : "🔴"} <b>${name}</b> · ${esc(m1.symbol)} · ${esc(m1.server)}`, `Candles received ${ago(m1.at)} ago`);
+    if (pr) out.push(`Price <code>${pr.bid.toFixed(2)}</code> / <code>${pr.ask.toFixed(2)}</code> · spread ${((pr.ask - pr.bid) * 10).toFixed(1)} pips · ${ago(pr.at)} ago`);
+    for (const [iv, tf] of [["1min", "M1"], ["15min", "M15"], ["1h", "H1"]]) {
+      const A = C.get(`${id}|XAU/USD|${iv}`)?.candles, B = C.get(`XAU/USD|${iv}`)?.candles;
+      const r = A && B ? compareCandles(A, B, BTF[iv], now) : { n: 0 };
+      if (r.n < 30) { out.push(`<b>${tf}</b>: not enough to compare yet (${r.n})`); continue; }
+      out.push(`<b>${tf}</b> (${r.n} candles): close ${r.close} pips apart (broker ${r.bias >= 0 ? "+" : ""}${r.bias}) · wick ${r.wick}, worst 5% over ${r.wick95}, max ${r.max} · missing ${r.miss}/${r.inside}${r.shift ? ` · ⚠️ clock off by ${r.shift} h` : ""}`);
+    }
+  }
+  return send(chatId, out.join("\n"));
+}
+async function eaFeed(key, q) {
   const txt = (body, status = 200) => new Response(body, { status, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
   if (!/^[a-f0-9]{32}$/.test(String(key || ""))) return txt("ERR|bad key", 403);
   const { data: u } = await db.from("telegram_users").select("*").eq("ea_key", key).maybeSingle();
   if (!u) return txt("ERR|unknown key (send /ea in the bot)", 403);
   const a = { ...u, admin: !!u.is_admin, ...planOf(u) };
   if (!a.admin && !a.tier) return txt("ERR|plan ended (renew in the bot)", 403);
+  if (a.admin && q?.get("b")) await brokerPrice(q).catch((e) => console.error("broker price", e));
   const { data } = await db.from("signals").select("id,data").order("updated_at", { ascending: false }).limit(150);
   const since = Date.now() - 72 * 3600000;
   const n = (v) => (Number.isFinite(Number(v)) ? String(Number(v)) : "0");
@@ -2356,6 +2450,7 @@ async function cmdAdmin(chatId, a, text) {
       "<code>/testsignal buy|sell scalping|intraday|swing [limit]</code> EA test signal (only you get it) · <code>/testend</code> closes it",
       "<code>/post SELL XAUUSD 4129 4119 4140 swing Sell area, wait for price</code> swing (Ultimate only) with a note",
       "<code>/close tp</code> · <code>/close sl</code> · <code>/close be</code> closes the latest running signal (add a pair to choose: <code>/close tp XAUUSD</code>)",
+      "<code>/data</code> broker prices from your EA compared with Twelve Data",
       "",
       "<b>Payments</b>",
       "<code>/setbank Bank | Account holder name | Account number</code> where customers transfer (replaces all)",
@@ -2392,6 +2487,7 @@ async function cmdAdmin(chatId, a, text) {
     await db.from("telegram_users").update({ tier: null, plan_end: null }).eq("chat_id", u.chat_id);
     return send(chatId, `✅ ${esc(nameOf(u))}'s plan has been ended.`);
   }
+  if (cmd === "/data") return cmdData(chatId);
   if (cmd === "/customers") return cmdCustomers(chatId);
   if (cmd === "/autoscan") {
     const opt = (parts[1] || "").toLowerCase();
@@ -2878,8 +2974,12 @@ async function onMessage(msg) {
 /* ---------- entry point ---------- */
 Deno.serve(async (req) => {
   if (req.method === "GET") {
-    const ea = new URL(req.url).searchParams.get("ea");
-    if (ea !== null) return eaFeed(ea).catch((e) => { console.error("ea feed failed", e); return new Response("ERR|server", { status: 500 }); });
+    const q = new URL(req.url).searchParams, ea = q.get("ea");
+    if (ea !== null) return eaFeed(ea, q).catch((e) => { console.error("ea feed failed", e); return new Response("ERR|server", { status: 500 }); });
+  }
+  if (req.method === "POST") {
+    const feed = new URL(req.url).searchParams.get("feed");
+    if (feed !== null) return brokerFeed(feed, req).catch((e) => { console.error("broker feed failed", e); return new Response("ERR|server", { status: 500 }); });
   }
   const cfg = await settings();
   const secret = cfg.telegram_secret || "";
