@@ -1919,6 +1919,7 @@ async function autoScan() {
     if (snd) for (const kind of ["Swing", "Scalping", "Intraday"]) await rejScan(sym, sndG, all, kind).catch((e) => console.error("SNR rejection failed", kind, e));
     if (snd && KING_ON) await kingScan(sym, sndG, all).catch((e) => console.error("Zone King failed", e));
     if (snd) for (const st of ["QM", "CONT"]) await cqScan(sym, sndG, all, st).catch((e) => console.error(st + " failed", e));
+    if (snd && /^XAU/.test(sym)) await patternScan(sndG).catch((e) => console.error("chart patterns failed", e));
     if (snd) await mapSave(sym, sndG).catch((e) => console.error("zone map failed", e));
   }
 }
@@ -2533,6 +2534,7 @@ async function cmdAdmin(chatId, a, text) {
       "<code>/testsignal buy|sell scalping|intraday|swing [limit]</code> EA test signal (only you get it) · <code>/testend</code> closes it",
       "<code>/post SELL XAUUSD 4129 4119 4140 swing Sell area, wait for price</code> swing (Ultimate only) with a note",
       "<code>/close tp</code> · <code>/close sl</code> · <code>/close be</code> closes the latest running signal (add a pair to choose: <code>/close tp XAUUSD</code>)",
+      "<code>/pattern</code> chart patterns on M15, H1 and H4 now · <code>/pattern on</code> / <code>off</code> automatic messages",
       "<code>/data</code> broker prices from your EA compared with Twelve Data · <code>/data on</code> / <code>off</code> uses them for signals",
       "",
       "<b>Payments</b>",
@@ -2570,6 +2572,7 @@ async function cmdAdmin(chatId, a, text) {
     await db.from("telegram_users").update({ tier: null, plan_end: null }).eq("chat_id", u.chat_id);
     return send(chatId, `✅ ${esc(nameOf(u))}'s plan has been ended.`);
   }
+  if (cmd === "/pattern") return cmdPattern(chatId, (parts[1] || "").toLowerCase());
   if (cmd === "/data") return cmdData(chatId, (parts[1] || "").toLowerCase());
   if (cmd === "/customers") return cmdCustomers(chatId);
   if (cmd === "/autoscan") {
@@ -2881,6 +2884,211 @@ async function sendMap(chatId, kind) {
   await fetch(`https://api.telegram.org/bot${TOKEN}/sendPhoto`, { method: "POST", body: fd }).catch(() => null);
 }
 
+/* ---------- chart patterns (admin, 16 Dec 2026): found on M15 / H1 / H4, drawn on the chart and named. Information only, NOT a signal ---------- */
+// Reversal: Double Top, Head and Shoulders / Double Bottom, Inverse Head and Shoulders. Continuation: Bear Flag, Inverted Cup with Handle,
+// Descending Triangle / Bull Flag, Cup with Handle, Ascending Triangle.
+//   FORMING   = the last top / shoulder is done and price has turned, the line is not broken yet
+//   CONFIRMED = 1 full body candle, or 2 candles, closed beyond the line (patBreak)
+const PAT_ON = true, PAT_TF = [15, 60, 240];
+const PAT = { zz: [2.5, 4, 6], tail: 2, same: 0.15, head: 0.2, shoulders: 0.4, necks: 0.3, full: 0.7, flat: 0.2, pole: 2, round: 0.35, minBars: 8, maxBars: 110, fresh: 2 };
+// Swing points: a high / low counts once price has turned k x ATR away from it. Highs and lows alternate; `at` = the candle that proved it
+function swings(c, k, tail = 0) {
+  const A = atr(c, 50), a = A * k, out = [];
+  let up = null, hi = 0, lo = 0;
+  for (let i = 1; i < c.length; i++) {
+    if (c[i].h > c[hi].h) hi = i;
+    if (c[i].l < c[lo].l) lo = i;
+    if (up !== false && c[hi].h - c[i].c >= a && hi <= i) { out.push({ i: hi, v: c[hi].h, top: true, at: i }); up = false; lo = i; for (let j = hi + 1; j <= i; j++) if (c[j].l < c[lo].l) lo = j; hi = i; }
+    else if (up !== true && c[i].c - c[lo].l >= a && lo <= i) { out.push({ i: lo, v: c[lo].l, top: false, at: i }); up = true; hi = i; for (let j = lo + 1; j <= i; j++) if (c[j].h > c[hi].h) hi = j; lo = i; }
+  }
+  // the newest swing (the last top / shoulder) counts after a smaller turn, so the pattern is seen while it is still forming
+  if (tail && up !== null) {
+    const j = up ? hi : lo, at = c.findIndex((x, i) => i > j && (up ? c[j].h - x.c : x.c - c[j].l) >= tail * A);
+    if (at > 0 && j > (out.at(-1)?.i ?? -1)) out.push({ i: j, v: up ? c[j].h : c[j].l, top: up, at });
+  }
+  return out;
+}
+// The break of a pattern line, the admin's own rule: 1 full body candle closing beyond it, or 2 candles (the second with its whole body beyond).
+// Returns { at, two } or null; { dead: true } when price closed beyond the failure level first
+function patBreak(c, from, up, lineAt, fail) {
+  for (let i = from; i < c.length; i++) {
+    const k = c[i], beyond = (v) => (up ? v > lineAt(i) : v < lineAt(i));
+    if (up ? k.c < fail : k.c > fail) return { dead: true };
+    if (!beyond(k.c)) continue;
+    if (Math.abs(k.c - k.o) >= PAT.full * (k.h - k.l) && (up ? k.c > k.o : k.c < k.o)) return { at: i, two: false };
+    const prev = c[i - 1];
+    if (i > from && beyond(k.o) && (up ? prev.c > lineAt(i - 1) : prev.c < lineAt(i - 1))) return { at: i, two: true };
+  }
+  return null;
+}
+// The name of the bullish (dir 1) / bearish (dir -1) candle finishing at i, or ""
+function candleName(c, i, dir) {
+  const k = c[i], p = c[i - 1], q = c[i - 2];
+  if (!k || !p || !q) return "";
+  const r = k.h - k.l || 1e-9, body = Math.abs(k.c - k.o), good = dir > 0 ? k.c > k.o : k.c < k.o, pBad = dir > 0 ? p.c < p.o : p.c > p.o, pb = Math.abs(p.c - p.o);
+  const tail = dir > 0 ? Math.min(k.o, k.c) - k.l : k.h - Math.max(k.o, k.c), word = dir > 0 ? "Bullish" : "Bearish";
+  if (good && pBad && body > pb && pb > 0 && (dir > 0 ? k.c >= p.o : k.c <= p.o)) return word + " engulfing";
+  if (tail >= 0.6 * r && body <= 0.35 * r) return dir > 0 ? "Hammer (bullish pin bar)" : "Shooting star (bearish pin bar)";
+  if (good && (dir > 0 ? q.c < q.o && k.c > (q.o + q.c) / 2 : q.c > q.o && k.c < (q.o + q.c) / 2) && pb < 0.35 * Math.abs(q.c - q.o)) return dir > 0 ? "Morning star" : "Evening star";
+  return good && body >= PAT.full * r ? word + " full body" : "";
+}
+// The newest pattern on finished candles c (or null). Every shape is read as if the break goes DOWN; for a break up the chart is turned upside down
+function findPattern(c, P = PAT) {
+  if (c.length < 80) return null;
+  let best = null;
+  const n = c.length - 1, a50 = atr(c, 50);
+  const offer = (r) => { if (!best || r.age < best.age || (r.age === best.age && (r.rank > best.rank || (r.rank === best.rank && r.H > best.H)))) best = r; };
+  for (const k of P.zz) {
+    const all = swings(c, k, P.tail);
+    for (const dir of [-1, 1]) {
+      const val = (v) => v * -dir, raw = (v) => v * -dir, flat = (x) => () => x; // "val" view: the break always goes down
+      for (const e of [all.length - 1, all.length - 2]) {
+        if (e < 3) continue;
+        const isTop = all[e].top === (dir < 0); // last swing on the far side from the break
+        if (!isTop) continue;
+        // line = the level that has to break, fail = where the idea is wrong, pts = the thick line, tags = names on it
+        const make = (o) => {
+          const bars = all[e].i - o.pts[1].i;
+          if (!(o.H > 0) || bars < P.minBars || bars > P.maxBars) return;
+          const br = patBreak(c, all[e].i + 1, dir > 0, o.lineAt, o.fail);
+          if (br?.dead || n - all[e].i > Math.max(20, bars)) return;
+          const brk = br ? br.at : -1, neck = o.lineAt(brk >= 0 ? brk : n), seen = all[e].at;
+          let react = ""; // the candle that turned price at the last top / bottom
+          for (let i = all[e].i; i <= Math.min(n, all[e].i + 2) && !react; i++) react = candleName(c, i, dir);
+          offer({ ...o, dir, brk, two: !!br?.two, neck, stop: o.fail, target: neck + dir * o.move, seen, react, candle: brk >= 0 ? candleName(c, brk, dir) : "", age: n - (brk >= 0 ? brk : seen), key: o.name + "|" + c[o.pts[o.id].i].t });
+        };
+        const p = (j) => all[e - j], v = (j) => val(p(j).v), bear = dir < 0;
+        // Head and shoulders: start, shoulder, neck, HEAD, neck, shoulder
+        if (e >= 5) {
+          const [s0, l, n1, h, n2, r] = [5, 4, 3, 2, 1, 0].map(v), base = (n1 + n2) / 2, H = h - base, L = p(2).i - p(4).i, R = p(0).i - p(2).i;
+          if (H > 0 && s0 <= base - 0.15 * H && h - Math.max(l, r) >= P.head * H && Math.abs(l - r) <= P.shoulders * H && Math.abs(n1 - n2) <= P.necks * H && Math.min(l, r) - base >= 0.25 * H && Math.max(L, R) <= 3.5 * Math.min(L, R)) {
+            const A = p(3), B = p(1), lineAt = (i) => A.v + ((B.v - A.v) * (i - A.i)) / (B.i - A.i);
+            make({ name: bear ? "HEAD AND SHOULDERS" : "INVERSE HEAD AND SHOULDERS", type: "reversal", rank: 4, id: 3, H, move: H, fail: p(0).v, lineAt, lineFrom: A.i, pts: [5, 4, 3, 2, 1, 0].map(p), tags: [[1, "SHOULDER"], [3, "HEAD"], [5, "SHOULDER"]] });
+          }
+        }
+        // Double top / bottom: start, 1, neck, 2
+        {
+          const [s0, t1, nk, t2] = [3, 2, 1, 0].map(v), H = Math.max(t1, t2) - nk;
+          if (H > 0 && s0 <= nk - 0.15 * H && Math.abs(t1 - t2) <= P.same * H) make({ name: bear ? "DOUBLE TOP" : "DOUBLE BOTTOM", type: "reversal", rank: 2, id: 1, H, move: H, fail: raw(Math.max(t1, t2) + 0.05 * H), lineAt: flat(p(1).v), lineFrom: p(2).i, pts: [3, 2, 1, 0].map(p), tags: [[1, "1"], [3, "2"]] });
+        }
+        // Flag and triangle: the strong move, then low, high, low, high around a flat line that has to break
+        if (e >= 4) {
+          const [s0, l1, h1, l2, h2] = [4, 3, 2, 1, 0].map(v), line = Math.min(l1, l2), H = h1 - line, pole = s0 - l1, A = p(2), B = p(0);
+          if (H > 0 && pole > 0 && Math.abs(l1 - l2) <= P.flat * H) {
+            const o = { H, lineAt: flat(raw(line)), lineFrom: p(3).i, pts: [4, 3, 2, 1, 0].map(p), id: 1, type: "continuation", tags: [] };
+            const drop = h1 - h2, side = (i) => A.v + ((B.v - A.v) * (i - A.i)) / (B.i - A.i);
+            if (drop >= 0.2 * H && drop <= 0.75 * H && pole >= H) make({ ...o, name: bear ? "DESCENDING TRIANGLE" : "ASCENDING TRIANGLE", rank: 3, move: H, fail: raw(h2), side, sideFrom: A.i });
+            else if (Math.abs(drop) < 0.2 * H && pole >= P.pole * H && p(3).i - p(4).i <= 1.5 * (p(0).i - p(3).i)) make({ ...o, name: bear ? "BEAR FLAG" : "BULL FLAG", rank: 3, move: Math.min(pole, 2 * H), fail: raw(Math.max(h1, h2)), side: flat(raw(Math.max(h1, h2))), sideFrom: p(3).i });
+          }
+        }
+      }
+      // Cup with handle: rim, round cup, rim (the last swing on the line's side), then a small handle
+      for (const e of [all.length - 1, all.length - 2]) {
+        if (e < 2 || all[e].top === (dir < 0)) continue;
+        const r2 = all[e], cup = all[e - 1], r1 = all[e - 2], a = val(r1.v), m = val(cup.v), b = val(r2.v), D = m - Math.min(a, b), w = r2.i - r1.i;
+        if (!(D > 0) || Math.abs(a - b) > P.flat * D || w < 20 || w > P.maxBars || D < 4 * a50) continue;
+        const mid = (cup.i - r1.i) / w;
+        if (mid < 0.3 || mid > 0.7) continue;
+        let deep = 0; // a round cup spends a good part of its time in its deepest third, a V does not
+        for (let i = r1.i; i <= r2.i; i++) if (val(c[i].c) > m - D / 3) deep++;
+        if (deep / w < P.round) continue;
+        const line = raw(Math.min(a, b)), fail = raw(Math.min(a, b) + 0.5 * D), lineAt = flat(line), br = patBreak(c, r2.i + 1, dir > 0, lineAt, fail);
+        if (br?.dead) continue;
+        const brk = br ? br.at : -1, to = brk >= 0 ? brk : n;
+        let hi = r2.i;
+        for (let i = r2.i + 1; i <= to; i++) if (val(dir < 0 ? c[i].h : c[i].l) > val(hi === r2.i ? r2.v : dir < 0 ? c[hi].h : c[hi].l)) hi = i;
+        const hv = dir < 0 ? c[hi].h : c[hi].l, hd = val(hv) - b, hb = to - r2.i;
+        if (hi === r2.i || hd < 0.12 * D || hd > 0.5 * D || hb < 4 || hb > 0.6 * w) continue;
+        const seen = Math.max(r2.at, r2.i + 4);
+        if (seen > n) continue;
+        let react = "";
+        for (let i = hi; i <= Math.min(n, hi + 2) && !react; i++) react = candleName(c, i, dir);
+        offer({ name: dir < 0 ? "INVERTED CUP WITH HANDLE" : "CUP WITH HANDLE", type: "continuation", rank: 5, H: D, dir, brk, two: !!br?.two, neck: line, stop: hv, target: line + dir * D, seen, react, candle: brk >= 0 ? candleName(c, brk, dir) : "", lineAt, lineFrom: r1.i, round: true,
+          pts: [r1, cup, r2, { i: hi, v: hv, top: dir < 0 }], tags: [[1, "CUP"], [3, "HANDLE"]], age: n - (brk >= 0 ? brk : seen), key: (dir < 0 ? "ICUP|" : "CUP|") + c[cup.i].t });
+      }
+    }
+  }
+  return best;
+}
+// The chart with the pattern drawn over it: thick line through the swings, neckline, names
+function patternSvg(c, q, tf, live) {
+  const from = Math.max(0, q.pts[0].i - 12), list = c.slice(from), W = 1000, H = 600, L = 14, R = 116, T = 84, B = 46, n = list.length, slots = n + Math.max(8, Math.round(n * 0.12));
+  const C = { bg: "#0f1115", grid: "#20242c", text: "#c9ced8", mut: "#7c8492", up: "#26a69a", dn: "#ef5350", line: "#3d9bff", neck: "#f5c542" };
+  let hi = Math.max(...list.map((x) => x.h)), lo = Math.min(...list.map((x) => x.l));
+  const pad = (hi - lo) * 0.09; hi += pad; lo -= pad;
+  const pw = W - L - R, ph = H - T - B, step = pw / slots, y = (v) => +(T + ((hi - v) / (hi - lo)) * ph).toFixed(1), x = (i) => +(L + (i - from) * step + step / 2).toFixed(1);
+  const f = (v) => Number(v).toFixed(2), my = (t) => new Date(t + 8 * 3600000), hm = (t) => my(t).toISOString().slice(11, 16), dm = (t) => my(t).toISOString().slice(5, 10).split("-").reverse().join("/");
+  let s = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="DejaVu Sans"><rect width="${W}" height="${H}" fill="${C.bg}"/>`;
+  const raw = (hi - lo) / 6, mag = Math.pow(10, Math.floor(Math.log10(raw))), gs = [1, 2, 5, 10].map((k) => k * mag).find((k) => k >= raw);
+  for (let v = Math.ceil(lo / gs) * gs; v <= hi; v += gs) s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="${C.grid}"/><text x="${W - R + 8}" y="${y(v) + 4}" font-size="12" fill="${C.mut}">${f(v)}</text>`;
+  const every = Math.max(1, Math.round(n / 6));
+  for (let i = 0; i < n; i += every) s += `<text x="${Math.max(40, x(i + from))}" y="${H - B + 18}" font-size="12" fill="${C.mut}" text-anchor="middle">${hm(list[i].t)}</text><text x="${Math.max(40, x(i + from))}" y="${H - B + 33}" font-size="11" fill="${C.mut}" text-anchor="middle">${dm(list[i].t)}</text>`;
+  const w = Math.max(1.2, step * 0.66);
+  list.forEach((k, j) => { const i = j + from, col = k.c >= k.o ? C.up : C.dn; s += `<line x1="${x(i)}" x2="${x(i)}" y1="${y(k.h)}" y2="${y(k.l)}" stroke="${col}"/><rect x="${(x(i) - w / 2).toFixed(1)}" y="${Math.min(y(k.o), y(k.c))}" width="${w.toFixed(1)}" height="${Math.max(1, Math.abs(y(k.o) - y(k.c))).toFixed(1)}" fill="${col}"/>`; });
+  const end = c.length - 1, nx = end + Math.round((slots - n) * 0.7);
+  const dash = (i0, fn, i1) => `<line x1="${x(i0)}" y1="${y(fn(i0))}" x2="${x(i1)}" y2="${y(fn(i1))}" stroke="${C.neck}" stroke-width="2.5" stroke-dasharray="9 6"/>`;
+  s += dash(q.lineFrom, q.lineAt, nx) + (q.side ? dash(q.sideFrom, q.side, q.brk >= 0 ? q.brk : end) : "");
+  // the thick line: rounded at every top and bottom
+  const pts = q.pts.map((z) => [x(z.i), y(z.v)]).concat([[x(end), y(live ?? c[end].c)]]);
+  s += `<path d="M${pts[0][0]} ${pts[0][1]}` + pts.slice(1).map(([a, b], i) => { const [pa, pb] = pts[i], m = (a - pa) * 0.35; return ` C${(pa + m).toFixed(1)} ${pb} ${(a - m).toFixed(1)} ${b} ${a} ${b}`; }).join("") + `" fill="none" stroke="${C.line}" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.9"/>`;
+  const tag = (z, t) => { const ty = z.top ? y(z.v) - 16 : y(z.v) + 28; return `<text x="${x(z.i)}" y="${ty}" font-size="15" font-weight="bold" fill="#fff" stroke="${C.bg}" stroke-width="4" paint-order="stroke" text-anchor="middle">${t}</text>`; };
+  s += q.tags.map(([j, w]) => tag(q.pts[j], w)).join("");
+  if (q.brk >= 0) s += `<circle cx="${x(q.brk)}" cy="${y(c[q.brk].c)}" r="9" fill="none" stroke="#fff" stroke-width="2.5"/>`;
+  const lab = (v, t, col) => `<rect x="${W - R + 2}" y="${y(v) - 10}" width="${R - 4}" height="20" rx="3" fill="${col}"/><text x="${W - R + 7}" y="${y(v) + 5}" font-size="12" font-weight="bold" fill="${C.bg}">${t} ${f(v)}</text>`;
+  s += lab(q.lineAt(end), "LINE", C.neck);
+  const col = q.dir < 0 ? C.dn : C.up;
+  s += `<text x="${L}" y="30" font-size="24" font-weight="bold" fill="${col}">${q.name}</text><text x="${L}" y="54" font-size="14" fill="${C.text}">XAUUSD ${MTF(tf)} · ${q.brk >= 0 ? (q.dir < 0 ? "BEARISH" : "BULLISH") + " CONFIRMATION" : "FORMING, no confirmation yet"} · ${(q.dir < 0 ? "bearish " : "bullish ") + q.type + " pattern"}</text><text x="${W - 14}" y="28" font-size="13" fill="${C.mut}" text-anchor="end">MEEGO AI</text></svg>`;
+  return s;
+}
+function patternText(q, tf) {
+  const b = (v) => "<code>" + px(v, "XAUUSD") + "</code>", down = q.dir < 0, side = down ? "below" : "above", W = down ? "BEARISH" : "BULLISH";
+  return ["📐 <b>" + q.name + "</b> · XAUUSD " + MTF(tf), (down ? "🔴 Bearish " : "🟢 Bullish ") + q.type + " pattern", "",
+    q.brk >= 0 ? "✅ <b>" + W + " CONFIRMATION</b>\n" + (q.two ? "2 candles" : "1 full body candle") + " closed " + side + " " + b(q.neck) + (q.candle && !/full body/.test(q.candle) ? " (" + q.candle + ")" : "")
+      : "⏳ <b>Forming, no confirmation yet</b>\nWait for 1 full body candle or 2 candles to close " + side + " " + b(q.neck),
+    ...(q.react ? ["Reaction candle: " + q.react] : []), "Pattern target " + b(q.target) + " · fails " + (down ? "above" : "below") + " " + b(q.stop), "", "<i>Pattern info only, not a signal.</i>"].join("\n");
+}
+async function sendPattern(chats, c, q, tf) {
+  const fontBuffers = await resvgFonts();
+  const png = new Resvg(patternSvg(c, q, tf), { font: { fontBuffers, defaultFontFamily: "DejaVu Sans", loadSystemFonts: false }, fitTo: { mode: "width", value: 1000 } }).render().asPng();
+  for (const id of chats) {
+    const fd = new FormData();
+    fd.append("chat_id", String(id)); fd.append("caption", patternText(q, tf)); fd.append("parse_mode", "HTML");
+    fd.append("photo", new Blob([png], { type: "image/png" }), "pattern.png");
+    const r = await (await fetch(`https://api.telegram.org/bot${TOKEN}/sendPhoto`, { method: "POST", body: fd })).json().catch(() => ({}));
+    if (!r.ok) await send(id, patternText(q, tf));
+  }
+}
+// Every scan: each pattern is sent once when it forms and once when it is confirmed (admins only)
+async function patternScan(G) {
+  const cfg = await settings();
+  if (!PAT_ON || cfg.patterns === "off") return;
+  let seen = {};
+  try { seen = JSON.parse(cfg.pattern_seen || "{}"); } catch { seen = {}; }
+  const now = Date.now(), out = [];
+  for (const tf of PAT_TF) {
+    const c = G(tf), q = c ? findPattern(c) : null;
+    if (!q || q.age > PAT.fresh) continue;
+    const id = `${tf}|${q.key}|${q.brk >= 0 ? "C" : "F"}`;
+    if (seen[id] || (q.brk < 0 && seen[`${tf}|${q.key}|C`])) continue;
+    seen[id] = now; out.push([c, q, tf]);
+  }
+  if (!out.length) return;
+  for (const k of Object.keys(seen)) if (now - seen[k] > 30 * 86400000) delete seen[k];
+  await db.from("app_settings").upsert({ key: "pattern_seen", value: JSON.stringify(seen) }); // before sending, so a slow send is never repeated
+  const chats = await adminIds();
+  for (const [c, q, tf] of out) await sendPattern(chats, c, q, tf);
+}
+// /pattern: what is on the chart right now · /pattern on | off: the automatic messages
+async function cmdPattern(chatId, opt) {
+  if (opt === "on" || opt === "off") {
+    await db.from("app_settings").upsert({ key: "patterns", value: opt });
+    return send(chatId, `📐 Automatic pattern messages: <b>${opt.toUpperCase()}</b>`);
+  }
+  const G = sndCandles("XAUUSD", await candles("XAUUSD", "1min"), await candles("XAUUSD", "15min"), await candles("XAUUSD", "1h")), found = PAT_TF.map((tf) => [G(tf), findPattern(G(tf)), tf]).filter((x) => x[1]);
+  if (!found.length) return send(chatId, "📐 No chart pattern on M15, H1 or H4 right now. I'll send one when it appears.\n\n<code>/pattern off</code> stops the automatic messages.");
+  for (const [c, q, tf] of found) await sendPattern([chatId], c, q, tf);
+}
+
 /* ---------- broadcasts (new signal, Hit TP/SL, daily reminders) ---------- */
 async function audience(kind, trial = false) {
   const { data } = await db.from("telegram_users").select("*");
@@ -3026,7 +3234,7 @@ async function onMessage(msg) {
     return showPlans(chatId, `Your <b>${esc(a.rawTier)}</b> plan has ended.\n\n💳 <b>Renew your plan</b>`);
   }
   if (msg.photo && msg.photo.length) return scanPhoto(chatId, a, msg);
-  if (/^\/(admin|activate|renew|remove|customers|post|close|announce|members|autoscan|setbank|addbank|setprice|payments|testsignal|testend|data)\b/.test(t)) return cmdAdmin(chatId, a, text);
+  if (/^\/(admin|activate|renew|remove|customers|post|close|announce|members|autoscan|setbank|addbank|setprice|payments|testsignal|testend|data|pattern)\b/.test(t)) return cmdAdmin(chatId, a, text);
   if (t === "/ea" || t.startsWith("/ea ") || t.startsWith("/ea@") || t.includes("mt5")) return cmdEA(chatId, a, t);
   if (t.startsWith("/scanner") || t.includes("chart scanner")) {
     if (!a.admin && !a.tier) return send(chatId, noPlan(a));
