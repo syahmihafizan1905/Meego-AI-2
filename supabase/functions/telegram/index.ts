@@ -2885,12 +2885,13 @@ async function sendMap(chatId, kind) {
 }
 
 /* ---------- chart patterns (admin, 16 Dec 2026): found on M15 / H1 / H4, drawn on the chart and named. Information only, NOT a signal ---------- */
-// Reversal: Double Top, Head and Shoulders / Double Bottom, Inverse Head and Shoulders. Continuation: Bear Flag, Inverted Cup with Handle,
-// Descending Triangle / Bull Flag, Cup with Handle, Ascending Triangle.
+// Reversal: Double / Triple Top, Head and Shoulders, Rising Wedge and the bullish mirrors. Continuation: Flag, Pennant, Cup with Handle,
+// Ascending / Descending / Symmetrical Triangle.
 //   FORMING   = the last top / shoulder is done and price has turned, the line is not broken yet
 //   CONFIRMED = 1 full body candle, or 2 candles, closed beyond the line (patBreak)
+//   RETEST    = price came back to the broken line and a confirmation candle rejected it (patRetest)
 const PAT_ON = true, PAT_TF = [15, 60, 240];
-const PAT = { zz: [2.5, 4, 6], tail: 2, same: 0.15, head: 0.2, shoulders: 0.4, necks: 0.3, full: 0.7, flat: 0.2, pole: 2, round: 0.35, minBars: 8, maxBars: 110, fresh: 2 };
+const PAT = { zz: [2.5, 4, 6], tail: 2, same: 0.15, head: 0.2, shoulders: 0.4, necks: 0.3, full: 0.7, flat: 0.2, pole: 2, close: 0.75, round: 0.35, minBars: 8, maxBars: 110, fresh: 2 };
 // Swing points: a high / low counts once price has turned k x ATR away from it. Highs and lows alternate; `at` = the candle that proved it
 function swings(c, k, tail = 0) {
   const A = atr(c, 50), a = A * k, out = [];
@@ -2921,16 +2922,32 @@ function patBreak(c, from, up, lineAt, fail) {
   }
   return null;
 }
-// The name of the bullish (dir 1) / bearish (dir -1) candle finishing at i, or ""
+// The name of the bullish (dir 1) / bearish (dir -1) candle or candles finishing at i, or ""
 function candleName(c, i, dir) {
-  const k = c[i], p = c[i - 1], q = c[i - 2];
+  const at = (j) => { const x = c[i - j]; return x && { o: x.o * dir, c: x.c * dir, h: dir > 0 ? x.h : -x.l, l: dir > 0 ? x.l : -x.h }; }; // bearish = the same candles upside down
+  const k = at(0), p = at(1), q = at(2), bull = dir > 0;
   if (!k || !p || !q) return "";
-  const r = k.h - k.l || 1e-9, body = Math.abs(k.c - k.o), good = dir > 0 ? k.c > k.o : k.c < k.o, pBad = dir > 0 ? p.c < p.o : p.c > p.o, pb = Math.abs(p.c - p.o);
-  const tail = dir > 0 ? Math.min(k.o, k.c) - k.l : k.h - Math.max(k.o, k.c), word = dir > 0 ? "Bullish" : "Bearish";
-  if (good && pBad && body > pb && pb > 0 && (dir > 0 ? k.c >= p.o : k.c <= p.o)) return word + " engulfing";
-  if (tail >= 0.6 * r && body <= 0.35 * r) return dir > 0 ? "Hammer (bullish pin bar)" : "Shooting star (bearish pin bar)";
-  if (good && (dir > 0 ? q.c < q.o && k.c > (q.o + q.c) / 2 : q.c > q.o && k.c < (q.o + q.c) / 2) && pb < 0.35 * Math.abs(q.c - q.o)) return dir > 0 ? "Morning star" : "Evening star";
-  return good && body >= PAT.full * r ? word + " full body" : "";
+  const size = (x) => x.h - x.l || 1e-9, body = (x) => Math.abs(x.c - x.o), up = (x) => x.c > x.o, dn = (x) => x.c < x.o, mid = (x) => (x.o + x.c) / 2, r = size(k), b = body(k);
+  const tail = Math.min(k.o, k.c) - k.l, nose = k.h - Math.max(k.o, k.c), avg = (r + size(p) + size(q)) / 3;
+  if (up(k) && up(p) && up(q) && [k, p, q].every((x) => body(x) >= 0.6 * size(x)) && k.c > p.c && p.c > q.c) return bull ? "Three white soldiers" : "Three black crows";
+  if (up(k) && dn(q) && k.c > mid(q) && body(p) < 0.35 * body(q)) return bull ? "Morning star" : "Evening star";
+  if (up(k) && dn(p) && b > body(p) && k.c >= p.o) return bull ? "Bullish engulfing" : "Bearish engulfing";
+  if (r >= 0.7 * avg && b <= 0.1 * r && tail >= 0.65 * r) return bull ? "Dragonfly doji" : "Gravestone doji";
+  if (r >= 0.7 * avg && b <= 0.35 * r && tail >= 0.6 * r) return bull ? "Hammer (bullish pin bar)" : "Shooting star (bearish pin bar)";
+  if (up(k) && dn(p) && body(p) >= 0.5 * size(p) && k.o <= p.c + 0.1 * body(p) && k.c > mid(p)) return bull ? "Piercing line" : "Dark cloud cover";
+  if (up(k) && dn(p) && b >= 0.4 * r && Math.abs(k.l - p.l) <= 0.05 * avg) return bull ? "Tweezer bottom" : "Tweezer top";
+  if (up(k) && b >= 0.9 * r) return bull ? "Bullish marubozu" : "Bearish marubozu";
+  return up(k) && b >= PAT.full * r ? (bull ? "Bullish full body" : "Bearish full body") : "";
+}
+// After the break: price comes back to the line and is rejected by a confirmation candle. Returns the candle's index or -1; stops when price closes back through
+function patRetest(c, q) {
+  const tol = 0.08 * q.H;
+  for (let i = q.brk + 2; i < Math.min(c.length, q.brk + 25); i++) {
+    const line = q.lineAt(i), k = c[i], d = q.dir;
+    if ((k.c - line) * d < -tol) return -1;
+    if (((d > 0 ? k.l : k.h) - line) * d <= tol && (k.c - line) * d > 0 && candleName(c, i, d)) return i;
+  }
+  return -1;
 }
 // The newest pattern on finished candles c (or null). Every shape is read as if the break goes DOWN; for a break up the chart is turned upside down
 function findPattern(c, P = PAT) {
@@ -2952,6 +2969,7 @@ function findPattern(c, P = PAT) {
           if (!(o.H > 0) || bars < P.minBars || bars > P.maxBars) return;
           const br = patBreak(c, all[e].i + 1, dir > 0, o.lineAt, o.fail);
           if (br?.dead || n - all[e].i > Math.max(20, bars)) return;
+          if (o.apex && (br ? br.at : n) >= o.apex) return; // the lines ran out before the break
           const brk = br ? br.at : -1, neck = o.lineAt(brk >= 0 ? brk : n), seen = all[e].at;
           let react = ""; // the candle that turned price at the last top / bottom
           for (let i = all[e].i; i <= Math.min(n, all[e].i + 2) && !react; i++) react = candleName(c, i, dir);
@@ -2964,6 +2982,25 @@ function findPattern(c, P = PAT) {
           if (H > 0 && s0 <= base - 0.15 * H && h - Math.max(l, r) >= P.head * H && Math.abs(l - r) <= P.shoulders * H && Math.abs(n1 - n2) <= P.necks * H && Math.min(l, r) - base >= 0.25 * H && Math.max(L, R) <= 3.5 * Math.min(L, R)) {
             const A = p(3), B = p(1), lineAt = (i) => A.v + ((B.v - A.v) * (i - A.i)) / (B.i - A.i);
             make({ name: bear ? "HEAD AND SHOULDERS" : "INVERSE HEAD AND SHOULDERS", type: "reversal", rank: 4, id: 3, H, move: H, fail: p(0).v, lineAt, lineFrom: A.i, pts: [5, 4, 3, 2, 1, 0].map(p), tags: [[1, "SHOULDER"], [3, "HEAD"], [5, "SHOULDER"]] });
+          }
+        }
+        // Triple top / bottom: start, 1, neck, 2, neck, 3
+        if (e >= 5) {
+          const [s0, t1, n1, t2, n2, t3] = [5, 4, 3, 2, 1, 0].map(v), nk = Math.min(n1, n2), top = Math.max(t1, t2, t3), H = top - nk;
+          if (H > 0 && s0 <= nk - 0.15 * H && top - Math.min(t1, t2, t3) <= P.head * H && Math.abs(n1 - n2) <= P.necks * H) make({ name: bear ? "TRIPLE TOP" : "TRIPLE BOTTOM", type: "reversal", rank: 4, id: 1, H, move: H, fail: raw(top + 0.05 * H), lineAt: flat(raw(nk)), lineFrom: p(4).i, pts: [5, 4, 3, 2, 1, 0].map(p), tags: [[1, "1"], [3, "2"], [5, "3"]] });
+        }
+        // Wedge (both lines lean the same way and close in) and symmetrical triangle / pennant (lines close in from both sides)
+        if (e >= 3) {
+          const [l1, h1, l2, h2] = [3, 2, 1, 0].map(v), A = p(3), B = p(1), C = p(2), D = p(0), through = (X, Y) => (i) => X.v + ((Y.v - X.v) * (i - X.i)) / (Y.i - X.i);
+          const lineAt = through(A, B), side = through(C, D), w1 = val(side(C.i)) - val(lineAt(C.i)), w2 = val(side(D.i)) - val(lineAt(D.i)), H = h1 - l1;
+          let closing = w1 > 0 && w2 >= 0.1 * w1 && w2 <= P.close * w1; // closing in, but the lines have not crossed
+          for (let i = B.i + 1, bad = 0; closing && i < D.i; i++) if (val(c[i].c) < val(lineAt(i)) - 0.05 * w1 && ++bad > 1) closing = false; // price has to stay inside the lines
+          const apex = w1 > w2 ? D.i + ((D.i - C.i) * w2) / (w1 - w2) : Infinity;
+          const o = { H: w1, lineAt, lineFrom: A.i, side, sideFrom: C.i, fail: D.v, tags: [], apex };
+          if (H > 0 && closing && l2 - l1 >= 0.25 * H && h2 - h1 >= 0.08 * H) make({ ...o, name: bear ? "RISING WEDGE" : "FALLING WEDGE", type: "reversal", rank: 3, move: w1, id: 1, pts: [3, 2, 1, 0].map(p) });
+          if (e >= 4 && H > 0 && closing && l2 - l1 >= 0.2 * H && h1 - h2 >= 0.2 * H) {
+            const pole = v(4) - l1, quick = A.i - p(4).i <= 1.5 * (D.i - A.i);
+            if (pole >= H) make({ ...o, name: pole >= P.pole * H && quick ? (bear ? "BEAR PENNANT" : "BULL PENNANT") : "SYMMETRICAL TRIANGLE", type: "continuation", rank: 3, move: pole >= P.pole * H && quick ? Math.min(pole, 2 * H) : H, id: 1, pts: [4, 3, 2, 1, 0].map(p) });
           }
         }
         // Double top / bottom: start, 1, neck, 2
@@ -3008,48 +3045,68 @@ function findPattern(c, P = PAT) {
       }
     }
   }
+  if (best && best.brk >= 0) { const i = patRetest(c, best); if (i > 0) Object.assign(best, { retest: i, retestCandle: candleName(c, i, best.dir), age: n - i }); }
   return best;
 }
-// The chart with the pattern drawn over it: thick line through the swings, neckline, names
-function patternSvg(c, q, tf, live) {
-  const from = Math.max(0, q.pts[0].i - 12), list = c.slice(from), W = 1000, H = 600, L = 14, R = 116, T = 84, B = 46, n = list.length, slots = n + Math.max(8, Math.round(n * 0.12));
-  const C = { bg: "#0f1115", grid: "#20242c", text: "#c9ced8", mut: "#7c8492", up: "#26a69a", dn: "#ef5350", line: "#3d9bff", neck: "#f5c542" };
+// The chart with the pattern drawn over it: straight lines from swing to swing, the inside shaded, the line that matters, names
+function patternSvg(c, q, tf) {
+  const end = c.length - 1, pts = q.pts.map((z) => [z.i, z.v]), d = q.dir;
+  // a reversal starts where price came through the line, not far away at the previous swing
+  if (q.type === "reversal" && !/WEDGE/.test(q.name)) { let i = q.pts[1].i; while (i > q.pts[0].i && (d < 0 ? c[i].l > q.lineAt(i) : c[i].h < q.lineAt(i))) i--; pts[0] = [i, q.lineAt(i)]; }
+  const span = end - pts[0][0], from = Math.max(0, pts[0][0] - Math.max(8, Math.round(span * 0.15))), list = c.slice(from), W = 1000, H = 600, L = 14, R = 96, T = 92, B = 50, n = list.length, slots = n + Math.max(6, Math.round(n * 0.1));
+  const K = { bg: "#0f1115", grid: "#1b1f27", text: "#c9ced8", mut: "#7c8492", up: "#26a69a", dn: "#ef5350", line: "#f5c542" }, ink = d < 0 ? "#ff6b68" : "#34d3a6";
   let hi = Math.max(...list.map((x) => x.h)), lo = Math.min(...list.map((x) => x.l));
-  const pad = (hi - lo) * 0.09; hi += pad; lo -= pad;
-  const pw = W - L - R, ph = H - T - B, step = pw / slots, y = (v) => +(T + ((hi - v) / (hi - lo)) * ph).toFixed(1), x = (i) => +(L + (i - from) * step + step / 2).toFixed(1);
+  const pad = (hi - lo) * 0.1; hi += pad; lo -= pad;
+  const step = (W - L - R) / slots, y = (v) => +(T + ((hi - v) / (hi - lo)) * (H - T - B)).toFixed(1), x = (i) => +(L + (i - from) * step + step / 2).toFixed(1);
   const f = (v) => Number(v).toFixed(2), my = (t) => new Date(t + 8 * 3600000), hm = (t) => my(t).toISOString().slice(11, 16), dm = (t) => my(t).toISOString().slice(5, 10).split("-").reverse().join("/");
-  let s = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="DejaVu Sans"><rect width="${W}" height="${H}" fill="${C.bg}"/>`;
-  const raw = (hi - lo) / 6, mag = Math.pow(10, Math.floor(Math.log10(raw))), gs = [1, 2, 5, 10].map((k) => k * mag).find((k) => k >= raw);
-  for (let v = Math.ceil(lo / gs) * gs; v <= hi; v += gs) s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="${C.grid}"/><text x="${W - R + 8}" y="${y(v) + 4}" font-size="12" fill="${C.mut}">${f(v)}</text>`;
+  let s = '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + " " + H + '" font-family="DejaVu Sans"><rect width="' + W + '" height="' + H + '" fill="' + K.bg + '"/>';
+  const line = (x1, y1, x2, y2, col, w, more = "") => '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="' + col + '" stroke-width="' + w + '" ' + more + "/>";
+  const text = (a, b, size, col, str, more = "") => '<text x="' + a + '" y="' + b + '" font-size="' + size + '" fill="' + col + '" ' + more + ">" + str + "</text>";
+  const gap = (hi - lo) / 5, mag = Math.pow(10, Math.floor(Math.log10(gap))), gs = [1, 2, 2.5, 5, 10].map((k) => k * mag).find((k) => k >= gap), yl = y(q.lineAt(end));
+  for (let v = Math.ceil(lo / gs) * gs; v <= hi; v += gs) s += line(L, y(v), W - R, y(v), K.grid, 1) + (Math.abs(y(v) - yl) > 18 ? text(W - R + 8, y(v) + 4, 12, K.mut, f(v)) : "");
   const every = Math.max(1, Math.round(n / 6));
-  for (let i = 0; i < n; i += every) s += `<text x="${Math.max(40, x(i + from))}" y="${H - B + 18}" font-size="12" fill="${C.mut}" text-anchor="middle">${hm(list[i].t)}</text><text x="${Math.max(40, x(i + from))}" y="${H - B + 33}" font-size="11" fill="${C.mut}" text-anchor="middle">${dm(list[i].t)}</text>`;
-  const w = Math.max(1.2, step * 0.66);
-  list.forEach((k, j) => { const i = j + from, col = k.c >= k.o ? C.up : C.dn; s += `<line x1="${x(i)}" x2="${x(i)}" y1="${y(k.h)}" y2="${y(k.l)}" stroke="${col}"/><rect x="${(x(i) - w / 2).toFixed(1)}" y="${Math.min(y(k.o), y(k.c))}" width="${w.toFixed(1)}" height="${Math.max(1, Math.abs(y(k.o) - y(k.c))).toFixed(1)}" fill="${col}"/>`; });
-  const end = c.length - 1, nx = end + Math.round((slots - n) * 0.7);
-  const dash = (i0, fn, i1) => `<line x1="${x(i0)}" y1="${y(fn(i0))}" x2="${x(i1)}" y2="${y(fn(i1))}" stroke="${C.neck}" stroke-width="2.5" stroke-dasharray="9 6"/>`;
-  s += dash(q.lineFrom, q.lineAt, nx) + (q.side ? dash(q.sideFrom, q.side, q.brk >= 0 ? q.brk : end) : "");
-  // the thick line: rounded at every top and bottom
-  const pts = q.pts.map((z) => [x(z.i), y(z.v)]).concat([[x(end), y(live ?? c[end].c)]]);
-  s += `<path d="M${pts[0][0]} ${pts[0][1]}` + pts.slice(1).map(([a, b], i) => { const [pa, pb] = pts[i], m = (a - pa) * 0.35; return ` C${(pa + m).toFixed(1)} ${pb} ${(a - m).toFixed(1)} ${b} ${a} ${b}`; }).join("") + `" fill="none" stroke="${C.line}" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.9"/>`;
-  const tag = (z, t) => { const ty = z.top ? y(z.v) - 16 : y(z.v) + 28; return `<text x="${x(z.i)}" y="${ty}" font-size="15" font-weight="bold" fill="#fff" stroke="${C.bg}" stroke-width="4" paint-order="stroke" text-anchor="middle">${t}</text>`; };
-  s += q.tags.map(([j, w]) => tag(q.pts[j], w)).join("");
-  if (q.brk >= 0) s += `<circle cx="${x(q.brk)}" cy="${y(c[q.brk].c)}" r="9" fill="none" stroke="#fff" stroke-width="2.5"/>`;
-  const lab = (v, t, col) => `<rect x="${W - R + 2}" y="${y(v) - 10}" width="${R - 4}" height="20" rx="3" fill="${col}"/><text x="${W - R + 7}" y="${y(v) + 5}" font-size="12" font-weight="bold" fill="${C.bg}">${t} ${f(v)}</text>`;
-  s += lab(q.lineAt(end), "LINE", C.neck);
-  const col = q.dir < 0 ? C.dn : C.up;
-  s += `<text x="${L}" y="30" font-size="24" font-weight="bold" fill="${col}">${q.name}</text><text x="${L}" y="54" font-size="14" fill="${C.text}">XAUUSD ${MTF(tf)} · ${q.brk >= 0 ? (q.dir < 0 ? "BEARISH" : "BULLISH") + " CONFIRMATION" : "FORMING, no confirmation yet"} · ${(q.dir < 0 ? "bearish " : "bullish ") + q.type + " pattern"}</text><text x="${W - 14}" y="28" font-size="13" fill="${C.mut}" text-anchor="end">MEEGO AI</text></svg>`;
-  return s;
+  for (let i = 0; i < n; i += every) { const a = Math.max(36, x(i + from)); s += text(a, H - B + 20, 12, K.mut, hm(list[i].t), 'text-anchor="middle"') + text(a, H - B + 35, 11, K.mut, dm(list[i].t), 'text-anchor="middle"'); }
+  const nx = end + Math.round((slots - n) * 0.8), dash = (i0, fn, i1) => line(x(i0), y(fn(i0)), x(i1), y(fn(i1)), K.line, 2, 'stroke-dasharray="7 5"');
+  // the outline: straight from swing to swing (a cup is round), up to the break candle or the last price
+  const stopAt = q.brk >= 0 ? q.brk : end, P = pts.concat([[stopAt, c[stopAt].c]]).map(([i, v]) => [x(i), y(v)]);
+  const path = "M" + P[0].join(" ") + P.slice(1).map(([a, b], i) => {
+    const [u, w] = P[i], g = (a - u) * 0.55, h = (b - w) * 0.55;
+    if (q.round && i === 0) return " C" + [u, w + h, a - g, b, a, b].map((z) => z.toFixed(1)).join(" ");
+    if (q.round && i === 1) return " C" + [u + g, w, a, b - h, a, b].map((z) => z.toFixed(1)).join(" ");
+    return " L" + a + " " + b;
+  }).join("");
+  s += '<path d="' + path + " L" + x(stopAt) + " " + y(q.lineAt(stopAt)) + " L" + x(pts[q.type === "reversal" || q.round ? 0 : 1][0]) + " " + y(q.lineAt(pts[q.type === "reversal" || q.round ? 0 : 1][0])) + ' Z" fill="' + ink + '" fill-opacity="' + (!q.side && (q.type === "reversal" || q.round) ? 0.13 : 0) + '"/>';
+  if (q.side) { const a = q.lineFrom, z = stopAt, b = q.sideFrom; s += '<path d="M' + [[a, q.lineAt(a)], [b, q.side(b)], [z, q.side(z)], [z, q.lineAt(z)]].map(([i, v]) => x(i) + " " + y(v)).join(" L") + ' Z" fill="' + ink + '" fill-opacity="0.1"/>'; }
+  const w = Math.max(1.4, step * 0.64);
+  list.forEach((k, j) => { const a = x(j + from), col = k.c >= k.o ? K.up : K.dn; s += line(a, y(k.h), a, y(k.l), col, 1, 'stroke-opacity="0.85"') + '<rect x="' + (a - w / 2).toFixed(1) + '" y="' + Math.min(y(k.o), y(k.c)) + '" width="' + w.toFixed(1) + '" height="' + Math.max(1, Math.abs(y(k.o) - y(k.c))).toFixed(1) + '" fill="' + col + '" fill-opacity="0.85"/>'; });
+  s += dash(q.lineFrom, q.lineAt, nx) + (q.side ? dash(q.sideFrom, q.side, stopAt) : "");
+  s += '<path d="' + path + '" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>';
+  P.slice(0, -1).forEach(([a, b]) => { s += '<circle cx="' + a + '" cy="' + b + '" r="4" fill="' + K.bg + '" stroke="#ffffff" stroke-width="2"/>'; });
+  const halo = 'font-weight="bold" stroke="' + K.bg + '" stroke-width="4" paint-order="stroke" text-anchor="middle"';
+  for (const [j, word] of q.tags) { // above / below every candle the word covers
+    const z = q.pts[j], half = Math.ceil((word.length * 4.8) / step), near = c.slice(Math.max(0, z.i - half), z.i + half + 1);
+    s += text(Math.max(60, x(z.i)), z.top ? Math.max(T - 4, y(Math.max(...near.map((k) => k.h))) - 12) : y(Math.min(...near.map((k) => k.l))) + 22, 13, "#ffffff", word, halo);
+  }
+  const mark = (i, word) => { const up = d > 0, yy = up ? y(c[i].l) + 12 : y(c[i].h) - 12, k = up ? 9 : -9; s += '<path d="M' + x(i) + " " + yy + " L" + (x(i) - 7) + " " + (yy + k) + " L" + (x(i) + 7) + " " + (yy + k) + ' Z" fill="' + ink + '"/>' + text(Math.min(x(i), W - R - 44), yy + (up ? 26 : -16), 12, ink, word, halo); };
+  if (q.brk >= 0) mark(q.brk, q.retest && x(q.retest) - x(q.brk) < 62 ? "" : "BREAK");
+  if (q.retest) mark(q.retest, "RETEST");
+  s += '<rect x="' + (W - R + 3) + '" y="' + (yl - 11) + '" width="' + (R - 7) + '" height="22" rx="4" fill="' + K.line + '"/>' + text(W - R / 2, yl + 5, 13, K.bg, f(q.lineAt(end)), 'font-weight="bold" text-anchor="middle"');
+  const state = q.retest ? "RETEST CONFIRMED" : q.brk >= 0 ? "CONFIRMED" : "FORMING", bw = state.length * 9 + 24;
+  s += text(L + 2, 34, 24, "#ffffff", q.name, 'font-weight="bold"') + text(L + 2, 60, 14, K.text, "XAUUSD " + MTF(tf) + " · " + (d < 0 ? "bearish " : "bullish ") + q.type + " pattern · MEEGO AI");
+  s += '<rect x="' + (W - 14 - bw) + '" y="14" width="' + bw + '" height="28" rx="6" fill="' + (q.brk >= 0 ? ink : "#2a2f3a") + '"/>' + text(W - 14 - bw / 2, 33, 13, q.brk >= 0 ? K.bg : K.line, state, 'font-weight="bold" text-anchor="middle"');
+  return s + "</svg>";
 }
 function patternText(q, tf) {
   const b = (v) => "<code>" + px(v, "XAUUSD") + "</code>", down = q.dir < 0, side = down ? "below" : "above", W = down ? "BEARISH" : "BULLISH";
   return ["📐 <b>" + q.name + "</b> · XAUUSD " + MTF(tf), (down ? "🔴 Bearish " : "🟢 Bullish ") + q.type + " pattern", "",
-    q.brk >= 0 ? "✅ <b>" + W + " CONFIRMATION</b>\n" + (q.two ? "2 candles" : "1 full body candle") + " closed " + side + " " + b(q.neck) + (q.candle && !/full body/.test(q.candle) ? " (" + q.candle + ")" : "")
+    q.retest ? "✅✅ <b>" + W + " RETEST CONFIRMATION</b>\nPrice broke " + b(q.neck) + ", came back to the line and was rejected: " + q.retestCandle
+      : q.brk >= 0 ? "✅ <b>" + W + " CONFIRMATION</b>\n" + (q.two ? "2 candles" : "1 full body candle") + " closed " + side + " " + b(q.neck) + (q.candle && !/full body/.test(q.candle) ? " (" + q.candle + ")" : "")
       : "⏳ <b>Forming, no confirmation yet</b>\nWait for 1 full body candle or 2 candles to close " + side + " " + b(q.neck),
-    ...(q.react ? ["Reaction candle: " + q.react] : []), "Pattern target " + b(q.target) + " · fails " + (down ? "above" : "below") + " " + b(q.stop), "", "<i>Pattern info only, not a signal.</i>"].join("\n");
+    ...(q.react && !q.retest ? ["Reaction candle: " + q.react] : []), "Pattern target " + b(q.target) + " · fails " + (down ? "above" : "below") + " " + b(q.stop), "", "<i>Pattern info only, not a signal.</i>"].join("\n");
 }
 async function sendPattern(chats, c, q, tf) {
   const fontBuffers = await resvgFonts();
-  const png = new Resvg(patternSvg(c, q, tf), { font: { fontBuffers, defaultFontFamily: "DejaVu Sans", loadSystemFonts: false }, fitTo: { mode: "width", value: 1000 } }).render().asPng();
+  const png = new Resvg(patternSvg(c, q, tf), { font: { fontBuffers, defaultFontFamily: "DejaVu Sans", loadSystemFonts: false }, fitTo: { mode: "width", value: 1280 } }).render().asPng();
   for (const id of chats) {
     const fd = new FormData();
     fd.append("chat_id", String(id)); fd.append("caption", patternText(q, tf)); fd.append("parse_mode", "HTML");
@@ -3058,7 +3115,7 @@ async function sendPattern(chats, c, q, tf) {
     if (!r.ok) await send(id, patternText(q, tf));
   }
 }
-// Every scan: each pattern is sent once when it forms and once when it is confirmed (admins only)
+// Every scan: each pattern is sent once when it forms, once when it is confirmed and once on a confirmed retest (admins only)
 async function patternScan(G) {
   const cfg = await settings();
   if (!PAT_ON || cfg.patterns === "off") return;
@@ -3068,7 +3125,7 @@ async function patternScan(G) {
   for (const tf of PAT_TF) {
     const c = G(tf), q = c ? findPattern(c) : null;
     if (!q || q.age > PAT.fresh) continue;
-    const id = `${tf}|${q.key}|${q.brk >= 0 ? "C" : "F"}`;
+    const id = `${tf}|${q.key}|${q.retest ? "R" : q.brk >= 0 ? "C" : "F"}`;
     if (seen[id] || (q.brk < 0 && seen[`${tf}|${q.key}|C`])) continue;
     seen[id] = now; out.push([c, q, tf]);
   }
