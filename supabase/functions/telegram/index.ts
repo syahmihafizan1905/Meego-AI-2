@@ -1453,7 +1453,9 @@ async function sndReady(kind, G, price, used, sym) {
 // liq = the zone must have liquidity (it grabbed a swing when it formed, price swept a low/high on the way in, or equal lows/highs sit at the zone); imp = departure in ATR.
 // MT5 gold, now -> with the rule: Swing H4 28 months 38 trades +1475 pips -> liq 20 trades TP1 45% +3191 (both halves up) = ON.
 // Intraday M15 12 months 124 +2188 -> liq 81 +1047, imp 2 72 +1317, imp 2 + liq 47 -488; Intraday H1 every variant lost more -> not applied there.
-const KXS = { Intraday: [{ st: 240, zt: 60, ct: 60 }, { st: 60, zt: 15, ct: 15 }], Swing: [{ st: 1440, zt: 1440, ct: 1440 }, { st: 1440, zt: 240, ct: 240, liq: 1 }] };
+// Strong zone on every timeframe (admin, 24 Dec 2026: "yang S&D pun sama, cari zone kuat"; fresh stays required): imp 1.5 = price left the zone by 1.5x ATR or more.
+// Cost in the test: M15 124 trades +2188 -> 100 +1742; H1 41 -199 -> 35 -249; H4 (with liq) 20 +3191 -> 14 +2625; D1 3 -83 -> 2 +165.
+const KXS = { Intraday: [{ st: 240, zt: 60, ct: 60, imp: 1.5 }, { st: 60, zt: 15, ct: 15, imp: 1.5 }], Swing: [{ st: 1440, zt: 1440, ct: 1440, imp: 1.5 }, { st: 1440, zt: 240, ct: 240, liq: 1, imp: 1.5 }] };
 function sndSetup(kind, G, price, used) {
   for (const kk of KXS[kind] || [{}]) {
     const r = sndOne(kind, G, used, kk);
