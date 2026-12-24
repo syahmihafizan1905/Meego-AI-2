@@ -201,7 +201,7 @@ function signalText(s, title, live) {
     lines.push(p >= 0 ? `🟢 Running pips: <b>+${p}</b>` : `🔴 Floating pips: <b>${p}</b>`, `Now: <code>${px(live, s.sym)}</code> · updated ${myTime()}:${new Date().toISOString().slice(17, 19)}`);
   }
   if (s.status && s.status !== "running") lines.push(resultLine(s));
-  if (s.note) lines.push("", `📝 ${esc(s.note)}`);
+  if (s.note) lines.push("", `📝 ${esc(String(s.note).replace(/^🤖 MEEGO AI · /, ""))}`);
   lines.push("", DISCLAIMER);
   return lines.join("\n");
 }
@@ -1269,7 +1269,7 @@ async function newsAfter() {
   if (error) return;
   await db.from("signals").insert({ id: crypto.randomUUID(), data: {
     kind: "Scalping", sym: "XAUUSD", dir, entry, sl, ...tpPlan("XAUUSD", dir, entry, sl), order: "instant", life: NA.life,
-    news: "after", newsAt: t0, trial: true, note: `🤖 MEEGO AI · After ${keys.join(" + ")}: ${st.txt}. M15 candle and H1 trend agree, entry on the breakout`,
+    news: "after", newsAt: t0, trial: true, note: `🤖 MEEGO AI · After ${keys.join(" + ")} · breakout with the H1 trend`,
     status: "running", auto: true, time: Date.now(), src: srcNow(), closedAt: null } });
 }
 async function newsAlert() {
@@ -1352,7 +1352,7 @@ async function recoveryWait() {
   const entry = Number(live.toFixed(digits(w.sym)));
   await db.from("signals").insert({ id: crypto.randomUUID(), data: {
     kind: "Scalping", sym: w.sym, dir: w.dir, entry, sl: w.sl, ...tpPlan(w.sym, w.dir, entry, w.sl),
-    score: 5, order: "instant", news: "recovery", note: `🤖 MEEGO AI · Recovery after news spike: follow the spike, enter on the pullback · same lot, never bigger`,
+    score: 5, order: "instant", news: "recovery", note: `🤖 MEEGO AI · Recovery after the news spike · same lot, never bigger`,
     status: "running", auto: true, time: Date.now(), src: srcNow(), closedAt: null } });
 }
 /* ---------- 🔎 Past news: why gold went BUY or SELL (admin only, 25 Dec 2026) ---------- */
@@ -1787,7 +1787,7 @@ async function nineSetup(now = Date.now()) {
   const entry = Number(last.toFixed(dg)), sl = Number((last - dir * risk).toFixed(dg));
   await db.from("signals").insert({ id: crypto.randomUUID(), data: {
     kind: "Intraday", sym: "XAUUSD", dir, entry, sl, ...tpPlan("XAUUSD", dir, entry, sl, NINE_TP), order: "instant", nine: true, trial: true, life: NINE.life,
-    note: `🤖 MEEGO AI · 9:59 AM setup: candle 9-10 AM ${dir > 0 ? "bullish" : "bearish"} ${pipsOf(move)} pips, searah trend H1 (MA50) · tutup selepas ${NINE.life} jam`,
+    note: `🤖 MEEGO AI · 9:59 AM · with the H1 trend · closes after ${NINE.life}h`,
     status: "running", auto: true, time: Date.now(), src: srcNow(), closedAt: null } });
 }
 /* ---------- 8 AM break + retest (Malaysia), admin-only trial ---------- */
@@ -1834,7 +1834,7 @@ async function eightSetup(now = Date.now()) {
   await db.from("signals").insert({ id: crypto.randomUUID(), data: {
     kind: "Intraday", sym: "XAUUSD", dir, entry, sl, tps: [tp, tp, tp], tp, sl0: sl, tpHit: 0, zone, order: "limit", pending: true,
     expire: Math.max(0.1, (d0 + EIGHT.until * 3600000 - now) / 3600000), setup: "BRK8", trial: true, auto: true, life: EIGHT.life,
-    note: `🤖 MEEGO AI · 8 AM break + retest: candle jam 8 ${dir > 0 ? "high" : "low"} ${f(lv)} ditembus (M5 close), limit di level tu tunggu retest · TP 100 · SL 60 · batal 10 pagi kalau tak kena`,
+    note: `🤖 MEEGO AI · 8 AM Break + Retest · ${dir > 0 ? "high" : "low"} ${f(lv)}`,
     status: "running", time: Date.now(), src: srcNow(), closedAt: null } });
 }
 /* ---------- S&D setup for Scalping, Intraday and Swing (gold), the admin's rules ---------- */
@@ -2096,7 +2096,7 @@ function sndOne(kind, G, used, kk) {
 // strength, fresh and liquidity of an S&D zone, for the signal note
 function zoneQuality(s) {
   const lq = s.liq && Array.isArray(s.liq) ? s.liq : [s.z.liqO && "grabbed when the zone formed", s.opt.includes("Sweep") && "swept on the way in", s.z.same >= SM.snr && s.z.same + " swings at the zone"].filter(Boolean);
-  return `left the zone by ${s.z.imp.toFixed(1)}x ATR · ${s.z.nb} candle${s.z.nb > 1 ? "s" : ""} in the base · fresh (first return) · liquidity: ${lq.length ? lq.join(", ") : "none"}`;
+  return `fresh${lq.length ? " · liquidity" : ""}`;
 }
 const ZQ_ICON = { STRONGEST: "🔥", STRONG: "💪", WEAK: "⚠️" };
 // Scalping: price comes into a strong, fresh M15 zone (price left it by 2x ATR or more) -> signal at once, no confirmation candle.
@@ -2124,7 +2124,7 @@ function touchSetup(zones, live) {
   if (!hit) return null;
   const { dir, z, sl, imp } = hit, opt = [z.bos && "BOS", z.fvg && "FVG", z.same >= SM.snr && "SNR"].filter(Boolean);
   return { dir, entry: live, sl, zkey: "Z" + z.t + dir, zone: [Number(z.bot.toFixed(2)), Number(z.top.toFixed(2))], order: "instant",
-    note: `🤖 MEEGO AI · ${dir > 0 ? "Demand" : "Supply"} zone M15 ${z.bot.toFixed(2)} - ${z.top.toFixed(2)} · strong zone (${imp.toFixed(1)}x ATR)${opt.length ? " · " + opt.join(" + ") : ""} · price entered the zone` };
+    note: `🤖 MEEGO AI · ${dir > 0 ? "Demand" : "Supply"} zone M15 ${z.bot.toFixed(2)} - ${z.top.toFixed(2)}${opt.length ? " · " + opt.join(" + ") : ""}` };
 }
 async function scalpTouch(sym, G, price, used) {
   const zones = touchZones(G, price, used);
@@ -2278,7 +2278,7 @@ async function snrScan(sym, G, all, kind) {
   if (!b) return;
   const lo = b.lv.v - SNRB.near * b.a, hi = b.lv.v + SNRB.near * b.a, d = digits(sym);
   const s = { dir: b.dir, entry: b.entry, sl: b.sl, zkey: b.key, zone: [Number(lo.toFixed(2)), Number(hi.toFixed(2))], order: "instant", setup: "SNR", life: kk.life, level: Number(b.lv.v.toFixed(d)), va: { m: kk.lt, hi: b.dir > 0, t: (b.dir > 0 ? b.lv.A : b.lv.V).t }, lvFrom: b.lv.first, bt: b.bt, rt: b.rt,
-    note: `🤖 MEEGO AI · SNR breakout + retest · ${TFN(kk.lt)} ${b.dir > 0 ? "resistance" : "support"} ${b.lv.v.toFixed(2)} (${b.dir > 0 ? "A" : "V"} shape, ${b.lv.n} touches) broken on ${TFN(kk.bt)}, price ran ${Math.round(b.run / pip(sym))} pips away, then came back to retest it and holds → ${b.dir > 0 ? "RBS" : "SBR"}` };
+    note: `🤖 MEEGO AI · SNR Breakout + Retest · ${TFN(kk.lt)} ${b.dir > 0 ? "resistance" : "support"} ${b.lv.v.toFixed(2)} (${b.dir > 0 ? "A" : "V"}) → ${b.dir > 0 ? "RBS" : "SBR"}` };
   if (!(await reprice(s, sym))) return;
   const rp = Math.abs(s.entry - s.sl) / pip(sym);
   if (rp < kk.min || rp > kk.max) return;
@@ -2354,7 +2354,7 @@ async function rejScan(sym, G, all, kind) {
   if (!b) return;
   const lo = b.lv.v - SNRB.near * b.a, hi = b.lv.v + SNRB.near * b.a, d = digits(sym), side = b.dir > 0 ? "support" : "resistance";
   const s = { dir: b.dir, entry: b.entry, sl: b.sl, zkey: b.key, zone: [Number(lo.toFixed(2)), Number(hi.toFixed(2))], order: "instant", setup: "REJ", life: kk.life, level: Number(b.lv.v.toFixed(d)), va: { m: kk.lt, hi: b.dir < 0, t: (b.dir > 0 ? b.lv.V : b.lv.A).t }, lvFrom: b.lv.first,
-    note: `🤖 MEEGO AI · SNR rejection · ${TFN(kk.lt)} ${side} ${b.lv.v.toFixed(2)} (${b.dir > 0 ? "V" : "A"} shape, ${b.lv.n} touches, reaction ${b.lv.react.toFixed(1)}x ATR, ${b.lv.sw} liquidity sweeps) rejected again with a ${TFN(kk.bt)} pin bar / engulfing → ${b.dir > 0 ? "BUY" : "SELL"}` };
+    note: `🤖 MEEGO AI · SNR Rejection · ${TFN(kk.lt)} ${side} ${b.lv.v.toFixed(2)} (${b.dir > 0 ? "V" : "A"}) · ${b.lv.n} touches` };
   if (!(await reprice(s, sym))) return;
   const rp = Math.abs(s.entry - s.sl) / pip(sym);
   if (rp < kk.min || rp > kk.max) return;
@@ -2415,7 +2415,7 @@ async function kingScan(sym, G, all) {
     await db.from("signals").insert({ id: crypto.randomUUID(), data: {
       kind: "Intraday", sym, dir: z.dir, entry, sl, ...tpPlan(sym, z.dir, entry, sl, KING_TP), zone: [Number(z.lo.toFixed(d)), Number(z.hi.toFixed(d))], zkey: key,
       order: "limit", pending: true, expire: KING.expire, life: KING.life, setup: "KING", trial: true, auto: true,
-      note: `🤖 MEEGO AI · Zone King M30 ${z.dir > 0 ? "demand" : "supply"} ${z.lo.toFixed(2)} - ${z.hi.toFixed(2)} (move away ${KING.imp}x ATR + BOS, fresh) · price compressing into it · limit at the zone edge`,
+      note: `🤖 MEEGO AI · Zone King M30 ${z.dir > 0 ? "demand" : "supply"} ${z.lo.toFixed(2)} - ${z.hi.toFixed(2)}`,
       status: "running", time: Date.now(), src: srcNow(), closedAt: null } });
     return;
   }
@@ -2508,8 +2508,8 @@ async function cqScan(sym, G, all, setup) {
       kind: "Intraday", sym, ...s, ...tpPlan(sym, s.dir, s.entry, s.sl, CQ_TP), ...rateSetup(G, s, setup, "Intraday", CQ.tf), zkey: q.key, level: lv,
       order: "instant", life: CQ.life, setup, trial: true, auto: true, ...(cont ? { bt: q.bt, rt: q.rt, first: first.id ?? null } : {}),
       note: cont
-        ? `🤖 MEEGO AI · Continuation M15: trend ${s.dir > 0 ? "HH + HL" : "LL + LH"}, last swing ${s.dir > 0 ? "high" : "low"} ${lv} broken, retested and holding · second entry after the ${first.setup === "SNR" ? "SNR breakout" : first.setup === "REJ" ? "SNR rejection" : first.setup === "QM" ? "QM" : "S&D"} ${s.dir > 0 ? "BUY" : "SELL"} at ${px(first.entry, sym)} (TP${first.tpHit} hit)`
-        : `🤖 MEEGO AI · QM reversal M15: ${s.dir > 0 ? "L" : "H"} ${lv} → ${s.dir > 0 ? "LL" : "HH"} ${q.ll.toFixed(2)} → ${s.dir > 0 ? "HH" : "LL"} ${q.hh.toFixed(2)} broke structure · price back at ${lv} and confirmed`,
+        ? `🤖 MEEGO AI · Continuation M15 · ${s.dir > 0 ? "uptrend" : "downtrend"} · retest of ${lv}`
+        : `🤖 MEEGO AI · QM Reversal M15 · retest of ${lv}`,
       status: "running", time: Date.now(), src: srcNow(), closedAt: null } });
     return;
   }
@@ -3953,7 +3953,7 @@ async function patternSignal(all, c, q, tf, G) {
   return {
     kind, sym: "XAUUSD", ...s, ...tpPlan("XAUUSD", d, s.entry, s.sl, kind === "Swing" ? SWING_TP : INTRADAY_TP), ...rateSetup(G, s, "PAT", kind, tf), zkey, setup: "PAT", pattern: q.name, ptf: tf,
     level: Number(q.neck.toFixed(2)), target: Number(q.target.toFixed(2)), order: "instant", life: k.life, trial: true, auto: true,
-    note: `🤖 MEEGO AI · Chart pattern ${q.name} ${MTF(tf)} confirmed: ${q.two ? "2 candles" : "1 full body candle"} closed ${d > 0 ? "above" : "below"} ${q.neck.toFixed(2)} · pattern target ${q.target.toFixed(2)}`,
+    note: `🤖 MEEGO AI · ${q.name} ${MTF(tf)} · closed ${d > 0 ? "above" : "below"} ${q.neck.toFixed(2)} · target ${q.target.toFixed(2)}`,
     status: "running", src: srcNow(), closedAt: null };
 }
 // D1 and W1 from Twelve Data (2000 H1 candles only make ~87 daily ones); finished candles only
