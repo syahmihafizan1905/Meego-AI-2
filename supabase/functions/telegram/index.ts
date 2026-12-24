@@ -74,7 +74,7 @@ async function account(chatId) {
   if (!u) return { chatId, admin: false, tier: null };
   return { ...u, chatId, admin: !!u.is_admin, ...planOf(u) };
 }
-const canSee = (a, kind) => a.admin || (!!a.tier && (kind !== "Swing" || a.tier === "Ultimate"));
+const canSee = (a, _kind) => a.admin || !!a.tier; // every plan sees everything, only the days differ (admin, 24 Dec 2026)
 // Auto signals of these kinds go to the admin only while they are being tested (news signals, the 9:59 AM setup and /post are not affected).
 // To send them to customers again, take the kind out of this list.
 const TRIAL = ["Scalping", "Intraday", "Swing"];
@@ -283,7 +283,6 @@ ${f}`, parse_mode: "HTML" });
 }
 async function cmdSignal(chatId, a, kind) {
   if (!canSee(a, kind)) {
-    if (kind === "Swing" && a.tier) return send(chatId, "⭐ Priority Swing is for the <b>Ultimate</b> plan. Contact the admin to upgrade.");
     return send(chatId, noPlan(a));
   }
   const [list] = await Promise.all([
@@ -2158,11 +2157,12 @@ If the image is not a price chart, reply {"pair":null,"direction":"WAIT","confid
 
 
 /* ---------- payments: pick a plan → bank transfer → receipt checked by MEEGO AI → admin taps Approve ---------- */
-const PRICES = { Basic: { rm: 20, days: 30 }, Pro: { rm: 35, days: 30 }, Ultimate: { rm: 50, days: 30 } };
+// Same access on every plan, only the days differ. Prices changed with /setprice are kept under "plan_prices2" (the old key held 30-day plans).
+const PRICES = { Basic: { rm: 20, days: 7 }, Pro: { rm: 35, days: 14 }, Ultimate: { rm: 50, days: 30 } };
 async function prices() {
   const cfg = await settings();
   let p = {};
-  try { p = cfg.plan_prices ? JSON.parse(cfg.plan_prices) : {}; } catch (_) { p = {}; }
+  try { p = cfg.plan_prices2 ? JSON.parse(cfg.plan_prices2) : {}; } catch (_) { p = {}; }
   return Object.fromEntries(TIERS.map((t) => [t, { ...PRICES[t], ...(p[t] || {}) }]));
 }
 async function bankInfo() {
@@ -2182,17 +2182,17 @@ async function showPlans(chatId, intro) {
     "",
     ...TIERS.map((t) => `${t === "Ultimate" ? "⭐" : "•"} <b>${t}</b> · RM${pr[t].rm} for ${pr[t].days} days`),
     "",
-    `All plans: ${off("Scalping") ? "" : "⚡ Scalping, "}${off("Intraday") ? "" : "📈 Intraday, "}📰 News signals, 🧭 Direction, 🖼 Chart Scanner, 📊 History.`,
-    ...(off("Swing") ? [] : ["⭐ <b>Priority Swing</b> signals are for <b>Ultimate</b> only."]),
+    "✅ <b>Every plan has the same access.</b> Only the number of days is different.",
+    `You get: ${off("Scalping") ? "" : "⚡ Scalping, "}${off("Intraday") ? "" : "📈 Intraday, "}${off("Swing") ? "" : "⭐ Swing, "}📰 News signals, 🧭 Direction, 🖼 Chart Scanner, 📊 History.`,
     ...(TRIAL.length ? [`🧪 Auto ${trialText} signals are being re-tested, so they're not included right now.`] : []),
     "",
     "👇 Choose a plan. You'll get the QR and account number next:",
   ];
-  return send(chatId, lines.join("\n"), { reply_markup: { inline_keyboard: [TIERS.map((t) => ({ text: `${t} · RM${pr[t].rm}`, callback_data: `buy|${t}` }))] } });
+  return send(chatId, lines.join("\n"), { reply_markup: { inline_keyboard: [TIERS.map((t) => ({ text: `${pr[t].days} days · RM${pr[t].rm}`, callback_data: `buy|${t}` }))] } });
 }
 // The payment message: the admin's DuitNow QR (/setqr) with the accounts and the steps under it (admin, 24 Dec 2026: "lepas tekan renew customer pilih plan, pastu baru send QR dan no account")
 async function sendPayInfo(chatId, a, tier, bank, payId) {
-  const pr = (await prices())[tier], qr = (await settings()).pay_qr || "", renew = a.rawTier === tier && !a.admin;
+  const pr = (await prices())[tier], qr = (await settings()).pay_qr || "", renew = !!a.rawTier && !a.admin;
   const base = renew && a.tier && a.end ? a.end : today();
   const text = [
     renew ? `💳 <b>RENEW YOUR MEEGO AI PLAN</b>` : `💳 <b>MEEGO AI · ${tier} PLAN</b>`,
@@ -2211,7 +2211,7 @@ async function sendPayInfo(chatId, a, tier, bank, payId) {
     "2. Send the <b>receipt screenshot</b> (or PDF) here.",
     "3. MEEGO AI checks it, then the admin turns on your plan.",
   ].join("\n");
-  const all = await prices(), others = TIERS.filter((t) => t !== tier).map((t) => ({ text: `${t} · RM${all[t].rm}`, callback_data: `buy|${t}` }));
+  const all = await prices(), others = TIERS.filter((t) => t !== tier).map((t) => ({ text: `${t} ${all[t].days} days · RM${all[t].rm}`, callback_data: `buy|${t}` }));
   const extra = payId ? { reply_markup: { inline_keyboard: [others, [{ text: "✖ Cancel", callback_data: `pc|${payId}` }]] } } : {};
   if (qr) {
     const fits = text.replace(/<[^>]+>/g, "").length <= 1000; // Telegram's caption limit is 1024
@@ -2595,10 +2595,10 @@ async function findUser(ref) {
 }
 // Give (or extend) a plan and tell the customer
 async function grant(u, tier, days) {
-  const base = u.tier === tier && u.plan_end && u.plan_end >= today() ? u.plan_end : today();
+  const base = u.plan_end && u.tier && u.plan_end >= today() ? u.plan_end : today(); // days left are always kept: all plans have the same access
   const end = addDays(base, days);
   await db.from("telegram_users").update({ tier, plan_end: end }).eq("chat_id", u.chat_id);
-  await welcome(u.chat_id, `🎉 Welcome to <b>MEEGO AI</b>! Your <b>${tier}</b> plan is active until <b>${end}</b>.\n\nYou'll get new signals here automatically. Tap ⚡ Scalping, 📈 Intraday or ⭐ Swing to see what's running.${TRIAL.length ? ` Auto ${trialText} signals are being re-tested and aren't sent right now; news signals and the 9:59 AM setup are.` : ""}`, { reply_markup: MENU });
+  await welcome(u.chat_id, `🎉 Welcome to <b>MEEGO AI</b>! Your <b>${tier}</b> plan is active until <b>${end}</b>.\n\nYou'll get new signals here automatically. Tap ⚡ Scalping, 📈 Intraday or ⭐ Swing to see what's running.${TRIAL.length ? ` Auto ${trialText} signals are being re-tested and aren't sent right now; news signals and the admin's signals are.` : ""}`, { reply_markup: MENU });
   return end;
 }
 // Admin picked customer + plan + days. If the customer hasn't pressed START yet, save it and it turns on when they do.
@@ -2612,7 +2612,7 @@ async function addCustomer(adminId, ref, tier, days) {
   return send(adminId, `✅ Saved: <b>${esc(showRef(ref))}</b> → <b>${tier}</b>, ${days} days.\n\nSend them this link. When they press START, the plan turns on by itself:\nhttps://t.me/${await botName()}`);
 }
 const tierButtons = (ref) => ({ inline_keyboard: [TIERS.map((t) => ({ text: t, callback_data: `t|${ref}|${t}` }))] });
-const dayButtons = (ref, tier) => ({ inline_keyboard: [[30, 90].map((d) => ({ text: `${d} days`, callback_data: `d|${ref}|${tier}|${d}` })), [180, 365].map((d) => ({ text: `${d} days`, callback_data: `d|${ref}|${tier}|${d}` }))] });
+const dayButtons = (ref, tier) => ({ inline_keyboard: [[7, 14, 30].map((d) => ({ text: `${d} days`, callback_data: `d|${ref}|${tier}|${d}` })), [90, 180, 365].map((d) => ({ text: `${d} days`, callback_data: `d|${ref}|${tier}|${d}` }))] });
 async function setState(chatId, step) { await db.from("tg_state").upsert({ chat_id: chatId, step, updated_at: new Date().toISOString() }); }
 async function getState(chatId) { const { data } = await db.from("tg_state").select("step,updated_at").eq("chat_id", chatId).maybeSingle(); return data; }
 async function clearState(chatId) { await db.from("tg_state").delete().eq("chat_id", chatId); }
@@ -2660,7 +2660,7 @@ async function onCallback(q) {
   if (kind === "c") {
     if (!u) return send(chatId, "Customer not found.");
     return send(chatId, `<b>${esc(nameOf(u))}</b>\nPlan: <b>${esc(u.tier ?? "none")}</b>${u.plan_end ? ` until <b>${u.plan_end}</b>` : ""}\nMEEGO ID: <code>${u.chat_id}</code>`, { reply_markup: { inline_keyboard: [
-      [{ text: "+30 days", callback_data: `r|${u.chat_id}|30` }, { text: "+90 days", callback_data: `r|${u.chat_id}|90` }],
+      [7, 14, 30].map((d) => ({ text: `+${d} days`, callback_data: `r|${u.chat_id}|${d}` })),
       [{ text: "🔁 Change plan", callback_data: `p|${u.chat_id}` }, { text: "⛔ End plan", callback_data: `x|${u.chat_id}` }],
     ] } });
   }
@@ -2696,12 +2696,12 @@ async function cmdAdmin(chatId, a, text) {
     return send(chatId, `✅ Saved. Customers will see ${list.length > 1 ? `${list.length} accounts` : "this account"}:\n${list.map((b, i) => `\n🏦 ${list.length > 1 ? `${i + 1}. ` : ""}<b>${esc(b.bank)}</b>\n👤 ${esc(b.name)}\n🔢 <code>${esc(b.acc)}</code>`).join("\n")}\n\nMEEGO AI checks every receipt against these names and account numbers.`);
   }
   if (cmd === "/setprice") {
-    const tier = TIERS.find((x) => x.toLowerCase() === String(parts[1] || "").toLowerCase()), rm = Number(parts[2]), days = Number(parts[3] || 30);
-    if (!tier || !(rm > 0) || !(days > 0)) return send(chatId, "Format: <code>/setprice Pro 35 30</code> (plan, RM, days)");
+    const tier = TIERS.find((x) => x.toLowerCase() === String(parts[1] || "").toLowerCase()), rm = Number(parts[2]), days = Number(parts[3] || (tier ? (await prices())[tier].days : 0));
+    if (!tier || !(rm > 0) || !(days > 0)) return send(chatId, "Format: <code>/setprice Pro 35 14</code> (plan, RM, days)");
     const cfg = await settings();
-    let p = {}; try { p = cfg.plan_prices ? JSON.parse(cfg.plan_prices) : {}; } catch (_) { p = {}; }
+    let p = {}; try { p = cfg.plan_prices2 ? JSON.parse(cfg.plan_prices2) : {}; } catch (_) { p = {}; }
     p[tier] = { rm, days };
-    await db.from("app_settings").upsert({ key: "plan_prices", value: JSON.stringify(p) });
+    await db.from("app_settings").upsert({ key: "plan_prices2", value: JSON.stringify(p) });
     const pr = await prices();
     return send(chatId, `✅ Prices now:\n${TIERS.map((x) => `• ${x} · RM${pr[x].rm} / ${pr[x].days} days`).join("\n")}`);
   }
@@ -2726,7 +2726,7 @@ async function cmdAdmin(chatId, a, text) {
       "<code>/post BUY XAUUSD 4040 4080 3990</code> intraday signal (entry, TP, SL)",
       "<code>/post BUY XAUUSD 4040 4048 4034 scalp</code> scalping signal",
       "<code>/testsignal buy|sell scalping|intraday|swing [limit]</code> EA test signal (only you get it) · <code>/testend</code> closes it",
-      "<code>/post SELL XAUUSD 4129 4119 4140 swing Sell area, wait for price</code> swing (Ultimate only) with a note",
+      "<code>/post SELL XAUUSD 4129 4119 4140 swing Sell area, wait for price</code> swing with a note",
       "<code>/close tp</code> · <code>/close sl</code> · <code>/close be</code> closes the latest running signal (add a pair to choose: <code>/close tp XAUUSD</code>)",
       "<code>/pattern</code> chart patterns on M1-M5, M15, H1, H4, D1 and W1 now (signals on M15 and up) · <code>/pattern on</code> / <code>off</code> automatic messages",
       "<code>/chatbot on</code> / <code>off</code> the chatbot for customers",
@@ -2747,7 +2747,7 @@ async function cmdAdmin(chatId, a, text) {
   if (cmd === "/activate") {
     const ref = keyOf(parts[1]);
     const tier = TIERS.find((t) => t.toLowerCase() === String(parts[2] || "").toLowerCase());
-    const days = Number(parts[3] || 30);
+    const days = Number(parts[3] || (tier ? (await prices())[tier].days : 0));
     if (!ref || !tier || !(days > 0)) return send(chatId, "Format: <code>/activate @username Basic|Pro|Ultimate days</code>\nOr just tap <b>➕ Add customer</b>.");
     return addCustomer(chatId, ref, tier, days);
   }
@@ -3403,7 +3403,7 @@ async function cmdPattern(chatId, opt) {
 /* ---------- broadcasts (new signal, Hit TP/SL, daily reminders) ---------- */
 async function audience(kind, trial = false) {
   const { data } = await db.from("telegram_users").select("*");
-  return (data ?? []).filter((u) => u.is_admin || (!trial && planOf(u).tier && (kind !== "Swing" || planOf(u).tier === "Ultimate"))).map((u) => u.chat_id);
+  return (data ?? []).filter((u) => u.is_admin || (!trial && planOf(u).tier)).map((u) => u.chat_id);
 }
 async function broadcast(chats, text) {
   for (const c of chats) { await send(c, text); await new Promise((r) => setTimeout(r, 60)); }
@@ -3518,11 +3518,11 @@ GOLD MATHS (check the numbers before you answer)
 - Risking 1-2% of the balance on one trade is a common guideline. Small balance and wide Swing SL usually don't fit together.
 
 THE SERVICE
-- Signals: Scalping, Intraday, and Priority Swing (Ultimate plan only). Buttons: ⚡ Scalping, 📈 Intraday, ⭐ Swing show what is running; 🧭 Direction today's trend; 🖼 Chart Scanner reads a chart screenshot; 📊 History results; 📰 News important USD news; 👤 My plan plan and renewal; 🤖 MT5 EA the auto-copy EA.
+- Signals: Scalping, Intraday, and Priority Swing. Buttons: ⚡ Scalping, 📈 Intraday, ⭐ Swing show what is running; 🧭 Direction today's trend; 🖼 Chart Scanner reads a chart screenshot; 📊 History results; 📰 News important USD news; 👤 My plan plan and renewal; 🤖 MT5 EA the auto-copy EA.
 - __STATUS__
 - Signal messages: Entry, entry zone, TP1, TP2, TP3 and SL. Close 1/3 at each TP; after TP1 the SL goes to entry, so the rest should close around break-even at worst; after TP2 it goes to TP1. "Running pips" is the profit now, "Floating pips" a loss now.
 - Labels on some signals: AI Confidence = how often similar setups reached TP1 in past data, not a promise. Quality Setup A+ (best) to D comes from the same past data. Expected Move = how far similar trades usually went before the SL. Zone strength STRONGEST / STRONG / WEAK is about the zone only.
-- Plans (30 days unless the price line says otherwise): see PRICES. Renew: 👤 My plan > Renew > choose a plan; the bot sends the QR and account number; pay the exact amount, send the receipt here, the admin approves. Never give a bank account number yourself.
+- Plans: Basic, Pro and Ultimate have the SAME access; only the number of days and the price differ, see PRICES. Days left are kept when a member renews or changes plan. Renew: 👤 My plan > Renew > choose a plan; the bot sends the QR and account number; pay the exact amount, send the receipt here, the admin approves. Never give a bank account number yourself.
 
 MT5 EA (button 🤖 MT5 EA sends the file and the member's own key)
 1. Save the file. MT5: File > Open Data Folder > MQL5 > Experts, put it there. Navigator: right-click Expert Advisors > Refresh.
@@ -3684,7 +3684,7 @@ async function onMessage(msg) {
     "<b>MEEGO AI</b>",
     off("Scalping") && !a.admin ? "⚡ /scalping (auto signals paused, being re-tested)" : "⚡ /scalping scalping signals",
     off("Intraday") && !a.admin ? "📈 /intraday (auto signals paused, being re-tested)" : "📈 /intraday intraday signals",
-    off("Swing") && !a.admin ? "⭐ /swing (auto signals paused, being re-tested)" : "⭐ /swing Priority Swing (Ultimate)",
+    off("Swing") && !a.admin ? "⭐ /swing (auto signals paused, being re-tested)" : "⭐ /swing Priority Swing",
     "🧭 /direction today's direction",
     "📊 /history wins and pips",
     "📰 /news this week's important USD news",
@@ -3715,7 +3715,7 @@ Deno.serve(async (req) => {
     await tg("setMyCommands", { commands: [
       { command: "scalping", description: off("Scalping") ? "Scalping (being re-tested)" : "Scalping signals" },
       { command: "intraday", description: off("Intraday") ? "Intraday (being re-tested)" : "Intraday signals" },
-      { command: "swing", description: off("Swing") ? "Swing (being re-tested)" : "Priority Swing (Ultimate)" },
+      { command: "swing", description: off("Swing") ? "Swing (being re-tested)" : "Priority Swing" },
       { command: "direction", description: "Today's direction" },
       { command: "scanner", description: "AI chart scanner" },
       { command: "history", description: "Wins and pips" },
