@@ -125,7 +125,7 @@ function resultLine(s) {
 // Entry zone: from the entry toward the SL (a better price), at most 40 pips and never more than 30% of the risk
 const ZONE_PIPS = 40;
 function entryZone(s) {
-  if (Array.isArray(s.zone) && s.zone.length === 2) {
+  if (Array.isArray(s.zone) && s.zone.length === 2 && !s.mss) { // S&D model: the SL can be inside the zone, so the zone is not the entry range
     const lo = Math.min(s.zone[0], s.entry), hi = Math.max(s.zone[1], s.entry);
     return `Entry zone: <code>${px(lo, s.sym)}</code> – <code>${px(hi, s.sym)}</code> (${pipsBetween(hi, lo, s.sym)} pips)`;
   }
@@ -156,6 +156,7 @@ function signalText(s, title, live) {
   ];
   const lg = lotGuide(s);
   if (lg) lines.push(lg);
+  if (s.zq) lines.push(`Zone strength: ${ZQ_ICON[s.zq] || ""} <b>${s.zq}</b>`);
   if (s.setup === "PAT") lines.push(PAT_CHECK); // chart pattern signals (admin, 24 Dec 2026)
   if (s.score) lines.push(`Rating Setup: <b>${grade(s.score)}</b>`);
   if (s.order === "limit" && s.status === "running") {
@@ -419,13 +420,13 @@ async function cmdStrategy(chatId) {
     "• Backtest 20 bulan: QM +9.7R (130 trade). Continuation sebagai entry kedua, 12 bulan: 47 trade, TP1 49%, +410 pips.",
     "",
     "<b>5. S&amp;D zone (Supply &amp; Demand)</b>",
-    "• Zone = candle base kecil, lepas tu harga lari kuat (≥ 1.3× ATR dalam 1–3 candle). Zone mesti belum ditembus (close).",
+    "• Zone = base (candle kecil), lepas tu harga lari kuat (≥ 1.5× ATR) dan MESTI pecah structure (BOS). Zone mesti fresh dan belum ditembus (close).",
     "• Tak boleh lawan trend kuat (struktur HH/HL + EMA50).",
     "• ⚡ <b>Scalping</b>: DIHENTIKAN 2 Dis (entry terus tanpa pengesahan, rugi dalam backtest dan live). Scalping guna SNR sahaja.",
-    "• 📈 <b>Intraday</b>: zone + candle pengesahan dalam timeframe sama, M15 atau H1 (engulfing, rejection atau CHoCH) + ruang ≥ 1.5R ke swing seterusnya. SL 30–200 pips.",
-    "• ⭐ <b>Swing</b>: zone + pengesahan dalam timeframe sama, H4 atau D1 (trend D1). SL 60–600 pips.",
-    "• ✅ Kualiti: Intraday perlu sekurang-kurangnya 3 tanda pengesahan (Sweep, CHoCH, BOS, Engulfing, Rejection, FVG, SNR).",
-    "• Tanda bonus dalam signal: Sweep, CHoCH, BOS, Engulfing, Rejection, FVG, SNR.",
+    "• 📈 <b>Intraday</b>: zone M15 (MSS di M5) atau zone H1 (MSS di M15) + ruang ≥ 1.5R ke swing seterusnya. SL 30–200 pips.",
+    "• ⭐ <b>Swing</b>: zone H4 (MSS di M15) atau zone D1 (MSS di H1), trend D1. SL 60–600 pips.",
+    "• ✅ MSS = harga balik ke zone, lepas tu candle timeframe kecil close lepasi swing terakhir. Baru masuk.",
+    "• Kekuatan zone dalam signal: 🔥 STRONGEST, 💪 STRONG atau ⚠️ WEAK (laju harga lari + berapa candle dalam base). Label sahaja, bukan jaminan menang.",
     "",
     "<b>6. SNR breakout · RBS / SBR</b>",
     "• Level = sekurang-kurangnya 2 swing high/low yang dekat sama (dalam 0.3× ATR).",
@@ -1326,11 +1327,63 @@ function smZones(c, dir) {
     if (top - bot < 0.05 * a) continue; // a flat candle is not a zone
     if (aft.some((x) => (dir > 0 ? x.c < bot : x.c > top))) continue;
     const f = aft.findIndex((x) => (dir > 0 ? x.l <= top : x.h >= bot));
-    out.push({ t: b.t, kt: c[k].t, bot, top, f: f < 0 ? null : aft[f].t, fage: f < 0 ? 0 : aft.length - f, bos: lv, fvg, same, imp, liqO });
+    // the base: how many candles price spent there before it left (nb), and the range of the whole base (lo - hi)
+    let lo = b.l, hi = b.h, nb = 1;
+    for (let j = i - 1; j >= Math.max(0, i - 12); j--) {
+      const x = c[j], m = (x.o + x.c) / 2;
+      if (Math.abs(x.c - x.o) > SM.base * a || m < lo - 0.25 * a || m > hi + 0.25 * a || Math.max(hi, x.h) - Math.min(lo, x.l) > 2.5 * a) break;
+      lo = Math.min(lo, x.l); hi = Math.max(hi, x.h); nb++;
+    }
+    for (let j = i + 1; j < k; j++) { if ((c[j].c - (dir > 0 ? top : bot)) * dir > 0) break; nb++; }
+    out.push({ nb, lo, hi, t: b.t, kt: c[k].t, bot, top, f: f < 0 ? null : aft[f].t, fage: f < 0 ? 0 : aft.length - f, bos: lv, fvg, same, imp, liqO });
   }
   return out;
 }
 
+// S&D model (admin, 24 Dec 2026, Smart Risk pictures): base -> expansion that breaks structure (BOS required) -> first return (retracement)
+// -> MSS on the lower timeframe (first close beyond the last lower high / higher low) -> entry at that close, SL beyond the turn.
+// late: 1 = the MSS candle or the one after it (a scan can see an M5 candle one scan late).
+function sdModel(kind, G, used, kk) {
+  const k = { ...KX[kind], ...kk }, S = G(k.st), Z = G(k.zt), C = G(k.lt);
+  if (!S || !Z || !C || C.length < 60 || Z.length < 60) return null;
+  const az = atr(Z), ac = atr(C), n = C.length, L = C[n - 1], strong = smStrong(S);
+  let best = null;
+  for (const dir of [1, -1]) {
+    if (strong === -dir) continue;
+    for (const z of smZones(Z, dir)) {
+      if (!z.bos || (z.f && z.fage > SM.touch) || used.has("Z" + z.t + dir) || z.imp < (k.imp || 0)) continue;
+      const { bot, top } = z;
+      const ft = C.findIndex((x) => x.t >= z.kt + k.zt * 6e4 && (dir > 0 ? x.l <= top : x.h >= bot));
+      if (ft < 0 || n - ft > 36) continue;
+      const rec = C.slice(ft), ext = dir > 0 ? Math.min(...rec.map((x) => x.l)) : Math.max(...rec.map((x) => x.h)), e = ft + rec.findLastIndex((x) => (dir > 0 ? x.l : x.h) === ext);
+      if (rec.some((x) => (dir > 0 ? x.c < bot : x.c > top)) || (dir > 0 ? ext < bot - SM.near * az : ext > top + SM.near * az)) continue;
+      // MSS: the first close beyond the last lower high (higher low for a sell) before the turn
+      const p0 = Math.max(0, e - 30), pre = C.slice(p0, e + 2), ph = pivots(pre, 2), h = (dir > 0 ? ph.hi : ph.lo).filter((q) => p0 + q.i < e).at(-1);
+      if (!h || e >= n - 1 || (L.c - h.v) * dir <= 0 || C.slice(e, n - 1 - (k.late || 0)).some((x) => (x.c - h.v) * dir > 0)) continue;
+      // liquidity: the base grabbed a swing when it formed, price swept a low / high on the way in, or 2+ swings sit at the zone
+      const old = Z.filter((x) => x.t + k.zt * 6e4 <= C[e].t).slice(-SM.look), po = pivots(old, 2);
+      const swept = (dir > 0 ? po.lo : po.hi).some((q) => (q.v - ext) * dir > 0.05 * az && (q.v - ext) * dir < 1.5 * az && (L.c - q.v) * dir > 0 && !old.slice(q.i + 1, old.length - SM.pre).some((x) => (dir > 0 ? x.c < q.v : x.c > q.v)));
+      const liq = [z.liqO && "grabbed when the zone formed", swept && "swept on the way in", z.same >= SM.snr && z.same + " swings at the zone"].filter(Boolean);
+      if (k.liq && !liq.length) continue;
+      let pd = false;
+      for (let j = n - 3; j >= Math.max(1, e - 1); j--) if (dir > 0 ? C[j + 2].l > C[j].h : C[j + 2].h < C[j].l) { pd = true; break; }
+      let ob = false;
+      for (let j = n - 2; j >= Math.max(0, e - 3); j--) if ((C[j].c - C[j].o) * dir < 0) { ob = true; break; }
+      const entry = L.c, sl = ext - dir * SM.buf * ac, risk = Math.abs(entry - sl), rp = risk / pip("XAUUSD");
+      if ((entry - sl) * dir <= 0 || rp < k.min || rp > k.max) continue;
+      const zp = pivots(Z.slice(-80), 3), opp = (dir > 0 ? zp.hi : zp.lo).map((x) => x.v).filter((v) => (v - entry) * dir > 0).sort((x, y) => (x - y) * dir)[0];
+      if (opp !== undefined && Math.abs(opp - entry) / risk < SM.rr) continue;
+      if (!best || z.imp > best.z.imp) best = { dir, key: "Z" + z.t + dir, entry, sl, z, mss: { v: h.v, t: pre[h.i].t }, liq, opt: ["BOS", "MSS", ...(pd ? ["FVG"] : []), ...(ob ? ["Order Block"] : [])] };
+    }
+  }
+  return best;
+}
+// Zone strength from the same pictures: speed of the move away (ATR) + time spent in the base (candles), 2 points each.
+// A label only: in the test Strongest did not win more than Strong or Weak (M15: 10 trades -28 pips / 41 +1423 / 14 +523), so nothing is filtered on it.
+function zoneGrade(z) {
+  const p = (z.imp >= 3 ? 2 : z.imp >= 2 ? 1 : 0) + (z.nb <= 2 ? 2 : z.nb <= 4 ? 1 : 0);
+  return p >= 3 ? "STRONGEST" : p >= 1 ? "STRONG" : "WEAK";
+}
 function smStrong(c) { // strong trend: structure AND price beyond a sloping EMA50
   const s = smStruct(c); if (!s || c.length < 70) return 0;
   const e = ema(c.slice(-300).map((x) => x.c), 50), v = e[e.length - 1], o = e[e.length - 6], cl = c[c.length - 1].c;
@@ -1455,7 +1508,10 @@ async function sndReady(kind, G, price, used, sym) {
 // Intraday M15 12 months 124 +2188 -> liq 81 +1047, imp 2 72 +1317, imp 2 + liq 47 -488; Intraday H1 every variant lost more -> not applied there.
 // Strong zone on every timeframe (admin, 24 Dec 2026: "yang S&D pun sama, cari zone kuat"; fresh stays required): imp 1.5 = price left the zone by 1.5x ATR or more.
 // Cost in the test: M15 124 trades +2188 -> 100 +1742; H1 41 -199 -> 35 -249; H4 (with liq) 20 +3191 -> 14 +2625; D1 3 -83 -> 2 +165.
-const KXS = { Intraday: [{ st: 240, zt: 60, ct: 60, imp: 1.5 }, { st: 60, zt: 15, ct: 15, imp: 1.5 }], Swing: [{ st: 1440, zt: 1440, ct: 1440, imp: 1.5 }, { st: 1440, zt: 240, ct: 240, liq: 1, imp: 1.5 }] };
+// lt = the S&D model (sdModel) with the MSS on that timeframe; without lt the old same-timeframe confirmation (smc) is used.
+// MT5 gold, about 12 months, 3 pips spread, old -> model: M15/M5 100 trades 47% +1742 pips -> 65 trades 51% +1918; H1/M15 13 -421 -> 10 -391;
+// H4/M15 4 +581 -> 12 trades 58% +1432; D1/H1 1 trade. Limit entry at the FVG / order block and liquidity as a must were worse, not used.
+const KXS = { Intraday: [{ st: 240, zt: 60, ct: 60, lt: 15, late: 1, imp: 1.5 }, { st: 60, zt: 15, ct: 15, lt: 5, late: 1, imp: 1.5 }], Swing: [{ st: 1440, zt: 1440, ct: 1440, lt: 60, late: 1, imp: 1.5 }, { st: 1440, zt: 240, ct: 240, lt: 15, late: 1, imp: 1.5 }] };
 function sndSetup(kind, G, price, used) {
   for (const kk of KXS[kind] || [{}]) {
     const r = sndOne(kind, G, used, kk);
@@ -1464,22 +1520,24 @@ function sndSetup(kind, G, price, used) {
   return null;
 }
 function sndOne(kind, G, used, kk) {
-  const s = smc(kind, G, used, kk);
+  const s = kk.lt ? sdModel(kind, G, used, kk) : smc(kind, G, used, kk);
   if (!s) return null;
   // quality only (admin, 3 Dec 2026): Intraday needs 2+ confirmations (Sweep / CHoCH / BOS / Engulfing / Rejection / FVG / SNR).
   // H1 zone + M15 confirm, 6 months: 43 trades TP1 53% +644 pips -> 42 trades TP1 55% +795 pips. Swing: no change in the test, not applied.
   // 3+ since 3 Dec 2026 (each timeframe on its own): Intraday H1|M15 6 months 2+ = 98 trades -149 pips, 3+ = 81 trades TP1 48% +1449 pips.
   // Swing 3+: 14 trades +1307 vs 19 trades +2512 without, not applied.
-  if (kind === "Intraday" && (s.opt || []).length < 3) return null;
+  if (!kk.lt && kind === "Intraday" && (s.opt || []).length < 3) return null;
   const tf = (x) => (x >= 1440 ? "D1" : x >= 240 ? "H4" : x >= 60 ? "H1" : "M" + x), k = { ...KX[kind], ...kk };
   return { dir: s.dir, entry: s.entry, sl: s.sl, zkey: s.key, zone: [Number(s.z.bot.toFixed(2)), Number(s.z.top.toFixed(2))], order: "instant", ...(kind === "Swing" ? { life: k.life } : {}),
-    note: `🤖 MEEGO AI · ${s.dir > 0 ? "Demand" : "Supply"} zone ${tf(k.zt)} ${s.z.bot.toFixed(2)} - ${s.z.top.toFixed(2)} · ${s.opt.join(" + ")} · ${zoneQuality(s)}` };
+    zq: zoneGrade(s.z), ...(s.mss ? { mss: { v: Number(s.mss.v.toFixed(2)), t: s.mss.t, tf: tf(k.lt) } } : {}),
+    note: `🤖 MEEGO AI · ${s.dir > 0 ? "Demand" : "Supply"} zone ${tf(k.zt)} ${s.z.bot.toFixed(2)} - ${s.z.top.toFixed(2)} · ${s.opt.map((x) => (x === "MSS" ? "MSS " + tf(k.lt) : x)).join(" + ")} · ${zoneQuality(s)}` };
 }
 // strength, fresh and liquidity of an S&D zone, for the signal note
 function zoneQuality(s) {
-  const lq = [s.z.liqO && "grabbed when the zone formed", s.opt.includes("Sweep") && "swept on the way in", s.z.same >= SM.snr && (s.dir > 0 ? "equal lows" : "equal highs") + " at the zone"].filter(Boolean);
-  return `${s.z.imp >= 2 ? "strong" : "zone"} departure ${s.z.imp.toFixed(1)}x ATR · fresh (first return) · liquidity: ${lq.length ? lq.join(", ") : "none"}`;
+  const lq = s.liq && Array.isArray(s.liq) ? s.liq : [s.z.liqO && "grabbed when the zone formed", s.opt.includes("Sweep") && "swept on the way in", s.z.same >= SM.snr && s.z.same + " swings at the zone"].filter(Boolean);
+  return `left the zone by ${s.z.imp.toFixed(1)}x ATR · ${s.z.nb} candle${s.z.nb > 1 ? "s" : ""} in the base · fresh (first return) · liquidity: ${lq.length ? lq.join(", ") : "none"}`;
 }
+const ZQ_ICON = { STRONGEST: "🔥", STRONG: "💪", WEAK: "⚠️" };
 // Scalping: price comes into a strong, fresh M15 zone (price left it by 2x ATR or more) -> signal at once, no confirmation candle.
 // 2 months of 5-min gold, 4 pips spread, this scanner: stops up to 80 pips 93-97 signals -5.1R to -7.1R, up to 100 pips (in use) 101-106 signals +1.3R to -3.1R, up to 120 pips 110-114 signals +1.8R to +6.7R. M5 zones lost 35R.
 const TOUCH = { imp: 2, fresh: 2, over: 0.1, near: 1 };
@@ -2763,7 +2821,12 @@ function chartSvg(o) {
   const { candles, title, sub, dir, entry, sl, tps = [], zone = null, zoneFrom = 0, digits = 2, snr = null } = o;
   const g = mtChart(candles, { title, sub, digits, color: dir > 0 ? "#26a69a" : "#ef5350", must: [entry, sl, ...(tps.length ? [tps[0]] : []), ...(zone || []), ...(snr ? [snr.key] : [])], want: tps.slice(1) });
   const { x, y, K, X2, n, step } = g, last = n - 1, xs = x(last) + step / 2, kc = candles[last];
-  if (zone) { const i = zoneFrom ? Math.max(0, candles.findIndex((c) => c.t >= zoneFrom)) : 0; g.box(zone[0], zone[1], dir > 0 ? K.up : K.dn, { from: x(i) - step / 2, to: xs }); const zy = dir > 0 ? y(Math.min(...zone)) + 18 : y(Math.max(...zone)) - 8; g.front.push(g.text(Math.max(18, Math.min(x(i), xs - 260)), zy, 15, dir > 0 ? K.up : K.dn, `${dir > 0 ? "DEMAND" : "SUPPLY"} ZONE ${Math.min(...zone).toFixed(digits)} - ${Math.max(...zone).toFixed(digits)}`, `${g.bold} ${g.halo}`)); }
+  if (zone) { const i = zoneFrom ? Math.max(0, candles.findIndex((c) => c.t >= zoneFrom)) : 0; g.box(zone[0], zone[1], dir > 0 ? K.up : K.dn, { from: x(i) - step / 2, to: xs }); const zy = dir > 0 ? y(Math.min(...zone)) + 18 : y(Math.max(...zone)) - 8; g.front.push(g.text(Math.max(18, Math.min(x(i), xs - 260)), zy, 15, dir > 0 ? K.up : K.dn, `${dir > 0 ? "DEMAND" : "SUPPLY"} ZONE ${Math.min(...zone).toFixed(digits)} - ${Math.max(...zone).toFixed(digits)}${o.zq ? " · " + o.zq : ""}`, `${g.bold} ${g.halo}`)); }
+  if (o.mss && g.inside(o.mss.v)) { // the lower timeframe swing that was broken
+    const i = Math.max(0, candles.findLastIndex((c) => c.t <= o.mss.t)), my = y(o.mss.v);
+    g.line(o.mss.v, "#f5c542", { width: 2, dash: "7 5", from: x(i), to: xs, tag: false });
+    g.front.push(g.text(x(i) - 8, my + 5, 14, "#f5c542", `MSS ${o.mss.tf}`, `${g.bold} ${g.halo} text-anchor="end"`));
+  }
   // risk in red and reward in green, from the signal candle to the right
   const far = tps.filter(g.inside).sort((a, b) => (b - a) * dir)[0];
   g.box(entry, sl, K.dn, { from: xs, op: 0.16, edge: false });
@@ -2813,9 +2876,9 @@ async function signalChart(s) {
   if (list.length < 20) return null;
   const word = s.dir > 0 ? "BUY" : "SELL", my = new Date(s.time + 8 * 3600000), zt = Number((String(s.zkey || "").match(/^Z(\d{13})/) || [])[1] || 0);
   const why = String(s.note || "").replace(/^🤖 MEEGO AI · /, "").replace(/^(Demand|Supply) zone \S+ [\d.]+ - [\d.]+ · /, "");
-  const label = s.test ? "EA TEST" : s.setup === "SNR" ? "SNR " + s.kind.toUpperCase() : s.setup === "REJ" ? "REJECTION " + s.kind.toUpperCase() : s.setup === "BRK8" ? "8 AM BREAK" : s.setup === "KING" ? "ZONE KING" : s.setup === "QM" ? "QM REVERSAL" : s.setup === "CONT" ? "CONTINUATION" : s.setup === "PAT" ? String(s.pattern || "PATTERN") : s.nine ? "9:59 AM SETUP" : s.news === "pre" ? "NEWS" : s.news === "recovery" ? "RECOVERY" : s.kind.toUpperCase();
+  const label = s.test ? "EA TEST" : s.setup === "SNR" ? "SNR " + s.kind.toUpperCase() : s.setup === "REJ" ? "REJECTION " + s.kind.toUpperCase() : s.setup === "BRK8" ? "8 AM BREAK" : s.setup === "KING" ? "ZONE KING" : s.setup === "QM" ? "QM REVERSAL" : s.setup === "CONT" ? "CONTINUATION" : s.setup === "PAT" ? String(s.pattern || "PATTERN") : s.nine ? "9:59 AM SETUP" : s.news === "pre" ? "NEWS" : s.news === "recovery" ? "RECOVERY" : (s.zq ? "S&D " : "") + s.kind.toUpperCase();
   const opts = {
-    candles: list, dir: s.dir, entry: s.entry, sl: s.sl0 ?? s.sl, tps: s.tps || [s.tp], zone: Array.isArray(s.zone) && s.setup !== "SNR" && s.setup !== "REJ" ? s.zone : null, zoneFrom: zt, tf: min, digits: digits(s.sym),
+    candles: list, dir: s.dir, entry: s.entry, sl: s.sl0 ?? s.sl, tps: s.tps || [s.tp], zone: Array.isArray(s.zone) && s.setup !== "SNR" && s.setup !== "REJ" ? s.zone : null, zoneFrom: zt, tf: min, digits: digits(s.sym), zq: s.zq, mss: s.mss,
     snr: ((s.setup === "SNR" || s.setup === "REJ") && Array.isArray(s.zone)) || (s.setup === "CONT" && s.bt && s.level) ? { key: s.level ?? (s.zone[0] + s.zone[1]) / 2, levels: s.levels || [], zone: s.zone, bt: s.bt, rt: s.rt, from: s.lvFrom, rej: s.setup === "REJ" } : null,
     title: `${label} ${word} ${s.sym}`, sub: `${min === 60 ? "H1" : "M15"} · ${my.toISOString().slice(0, 10).split("-").reverse().join("/")} ${my.toISOString().slice(11, 16)} MYT${why ? " · " + why.slice(0, 90) : ""}`,
   };
