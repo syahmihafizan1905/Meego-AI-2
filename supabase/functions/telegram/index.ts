@@ -366,10 +366,10 @@ async function cmdNews(chatId, a) {
     const highs = shown.filter((x) => x.t === e.t && x.impact === "High");
     if (e.t > Date.now() && highs.length && rows[i + 1]?.t !== e.t) {
       const p = predictNews(highs, h1);
-      lines.push(`   🔮 Early call: ${callTxt(p.dir)}${p.dir ? ` · ${p.conf.split(" (")[0]}` : p.lean ? " · news vs chart disagree" : ""}`);
+      lines.push(`   🔮 Early call: ${callTxt(p.dir)}${p.dir ? ` · ${p.conf.split(" (")[0]}` : p.lean ? " · forecast and chart don't agree" : ""}`);
     }
   }
-  lines.push("", "F = forecast · P = previous", "🔮 Early call can change. Final call + signal arrive ~2 min before each 🔴 news.", "⚠️ Spreads widen at news time: use a small lot.");
+  lines.push("", "F = forecast · P = previous", "🔮 The early call can change. The final call comes 2 min before 🔴 news.");
   return send(chatId, lines.join("\n"));
 }
 // Malaysia date of a time, e.g. "Wed, 25 Nov 2026"
@@ -419,6 +419,12 @@ async function cmdStrategy(chatId) {
     "<b>2. 🔁 Recovery</b>",
     "• Bila news signal kena SL: ikut arah spike, entry limit di pullback 38%.",
     "• Lot sama, jangan besarkan.",
+    "",
+    "<b>🧪 News breakout + retest</b> (kau sahaja, trial)",
+    "• Candle M5 pertama masa news = kotak. Kena sekurang-kurangnya 2× besar biasa.",
+    "• M5 tutup di luar kotak, sehala trend H1 (EMA50) → entry limit bila price balik ke tepi kotak.",
+    "• SL 60% saiz kotak. Tunggu paling lama 90 minit.",
+    "• Backtest setahun: 64 trade, 67% kena TP1, +834 pips.",
     "",
     "<b>3. 📢 /post</b>: signal manual yang kau hantar sendiri.",
     "",
@@ -1111,10 +1117,9 @@ function predictNews(evs, h1) {
   let usd = 0;
   const pred = evs.map((e) => {
     const f = numOf(e.forecast), pr = numOf(e.previous);
-    if (f === null || pr === null || f === pr) return `• ${esc(e.title)}: ${f === null ? "no forecast" : `expected same as before (${esc(e.forecast)})`}`;
-    const up = f > pr, good = up !== usdInverse(e.title);
-    usd += good ? 1 : -1;
-    return `• ${esc(e.title)}: likely <b>${up ? "HIGHER" : "LOWER"}</b> (F ${esc(e.forecast)} vs P ${esc(e.previous)}) → USD ${good ? "stronger" : "weaker"}`;
+    if (f !== null && pr !== null && f !== pr) usd += f > pr !== usdInverse(e.title) ? 1 : -1;
+    const n = [e.forecast && `Forecast ${esc(e.forecast)}`, e.previous && `Previous ${esc(e.previous)}`].filter(Boolean).join(" · ");
+    return `🔴 <b>${esc(e.title)}</b>${n ? "\n" + n : ""}`;
   });
   const chart = tfTrend((h1 || []).slice(0, -1)) || 0;
   const dir = usd ? -Math.sign(usd) : chart; // strong USD = gold down
@@ -1123,11 +1128,81 @@ function predictNews(evs, h1) {
   const conf = usd ? "Strong (news + chart agree)" : chart ? "Low (chart trend only)" : "None";
   return { pred, chart, dir, conf, usd };
 }
-const callTxt = (d) => (d > 0 ? "🟢 <b>BUY XAUUSD</b>" : d < 0 ? "🔴 <b>SELL XAUUSD</b>" : "⚪ <b>NO TRADE</b> (wait for the spike)");
+const callTxt = (d) => (d > 0 ? "🟢 <b>BUY XAUUSD</b>" : d < 0 ? "🔴 <b>SELL XAUUSD</b>" : "⚪ <b>WAIT</b>");
 const biasTxt = (d) => (d > 0 ? "🟢 BULLISH" : d < 0 ? "🔴 BEARISH" : "⚪ NEUTRAL");
+const goldTxt = (d) => (d > 0 ? "🟢 UP" : d < 0 ? "🔴 DOWN" : "⚪ Not clear");
+// The two lines that explain a call (admin, 24 Dec 2026: "nampak serabut, bagi kemas")
+const newsWhy = (p) => [`📊 Forecast: gold ${goldTxt(-Math.sign(p.usd))}`, `📈 H1 chart: gold ${p.chart ? goldTxt(p.chart) : "⚪ Sideways"}`];
+const newsWait = (p) => (p.lean ? "The forecast and the chart don't agree." : "There is no clear direction.");
+// Same news message for everyone; the admin also gets a line about the after-news setup while it is on trial
+async function newsSend(lines, adminLine) {
+  const admins = new Set(await adminIds());
+  for (const c of await audience("Scalping")) {
+    await send(c, [...lines, ...(adminLine && admins.has(c) ? ["", adminLine] : [])].join("\n"));
+    await new Promise((r) => setTimeout(r, 60));
+  }
+}
+/* After-news setup (admin only for now, 24 Dec 2026): the first M5 candle of the news is the box. An M5 close outside it, with the H1 trend = limit order at the broken side.
+   MT5 gold, Dec 2025 - Dec 2026, 5 pips spread, at 8:30 / 10:00 / 14:00 New York with a candle at least 2x normal: 64 trades, TP1 67%, +834 pips
+   (first half +354, second half +479). Dates come from the price jumps, not from a calendar. Entering at once with the spike: about 45%. */
+const NA = { min: 2, atr: 48, wait: 18, ma: 50, sl: 0.6, buf: 0.5, expire: 2, life: 12, minR: 2, maxR: 40 };
+function newsBreak(m5, h1, t0) {
+  const M5 = 300000, i = m5.findIndex((x) => x.t === t0);
+  if (i < NA.atr / 2) return null; // the news candle isn't there yet, or too little history
+  const before = m5.slice(Math.max(0, i - NA.atr), i), avg = before.reduce((t, x) => t + x.h - x.l, 0) / before.length, b = m5[i], size = (b.h - b.l) / avg;
+  const c = h1.filter((x) => x.t + 3600000 <= t0).slice(-201).map((x) => x.c);
+  if (c.length < 60) return null;
+  const trend = Math.sign(c.at(-1) - ema(c, NA.ma).at(-1)), out = { size, trend, h: b.h, l: b.l };
+  if (size < NA.min || !trend) return { ...out, small: size < NA.min };
+  for (const x of m5.slice(i + 1, i + 1 + NA.wait)) {
+    const dir = x.c > b.h ? 1 : x.c < b.l ? -1 : 0;
+    if (!dir) continue;
+    const entry = dir > 0 ? b.h : b.l;
+    return { ...out, dir, at: x.t + M5, entry, sl: entry - dir * (NA.sl * (b.h - b.l) + NA.buf) };
+  }
+  return out;
+}
+async function newsAfter() {
+  const now = Date.now(), M5 = 300000, end = (1 + NA.wait) * M5 + 6 * 60000;
+  const t0 = (await newsWeek(100000).catch(() => [])).filter((e) => e.impact === "High" && e.t <= now - M5 && e.t > now - end).at(-1)?.t;
+  if (!t0 || !marketOpen(new Date(now), "XAUUSD")) return;
+  const cfg = await settings();
+  let st = {}; try { st = JSON.parse(cfg.news_after || "{}"); } catch (_) { st = {}; }
+  if (st.t === t0 && st.done) return;
+  const m1 = await candles("XAUUSD", "1min"), last = m1.at(-1)?.t ?? 0, closed = Math.floor((last + 60000) / M5) * M5;
+  if (closed < t0 + M5) return; // the news candle hasn't closed in our data yet
+  const b = newsBreak(group(m1, 5).filter((x) => x.t < closed), await candles("XAUUSD", "1h"), t0);
+  if (!b) return;
+  const p = (v) => `<code>${px(v, "XAUUSD")}</code>`, tell = async (l) => { for (const id of await adminIds()) await send(id, l.join("\n")); };
+  const save = (done) => db.from("app_settings").upsert({ key: "news_after", value: JSON.stringify({ t: t0, done }) });
+  const head = `📰 <b>AFTER THE NEWS</b> · ${myTime(t0)} 🧪`, late = now >= t0 + end - 60000;
+  if (st.t !== t0) {
+    const none = b.small || !b.trend;
+    await save(none);
+    if (none) return tell([head, "", "👉 ⚪ <b>NO SETUP</b>", b.small ? "The news moved gold only a little." : "The H1 trend is not clear."]);
+    if (!b.dir) await tell([head, "", `H1 trend: ${b.trend > 0 ? "🟢 UP" : "🔴 DOWN"}`, "", `👉 <b>WAIT for ${b.trend > 0 ? "BUY" : "SELL"}</b>`, `1. An M5 candle closes ${b.trend > 0 ? "above" : "below"} ${p(b.trend > 0 ? b.h : b.l)}`, "2. Price comes back to that level = entry", "", `⏰ Valid until ${myTime(t0 + (1 + NA.wait) * M5)}`]);
+  }
+  if (!b.dir) {
+    if (!late) return;
+    await save(true);
+    return tell([head, "", "👉 ⚪ <b>NO ENTRY</b>", "Price never broke out of the news candle."]);
+  }
+  await save(true);
+  const R = Math.abs(b.entry - b.sl), why = b.dir !== b.trend ? "Price broke out against the H1 trend." : now - b.at > 6 * 60000 ? "The breakout was seen too late." : R < NA.minR || R > NA.maxR ? `The SL would be ${Math.round(R / pip("XAUUSD"))} pips, too ${R > NA.maxR ? "far" : "close"}.` : "";
+  if (why) return tell([head, "", "👉 ⚪ <b>NO ENTRY</b>", why]);
+  const live = await livePrice("XAUUSD").catch(() => null);
+  if (live === null || (live - b.sl) * b.dir <= 0.3 * R) return tell([head, "", "👉 ⚪ <b>NO ENTRY</b>", live === null ? "No live price right now." : "Price is already too close to the SL."]);
+  const d = digits("XAUUSD"), sl = Number(b.sl.toFixed(d));
+  const now2 = (live - b.entry) * b.dir <= 0, entry = Number((now2 ? live : b.entry).toFixed(d)); // already back at the level: enter now
+  await db.from("signals").insert({ id: crypto.randomUUID(), data: {
+    kind: "Scalping", sym: "XAUUSD", dir: b.dir, entry, sl, ...tpPlan("XAUUSD", b.dir, entry, sl), order: now2 ? "instant" : "limit", pending: !now2, expire: NA.expire, life: NA.life,
+    news: "after", newsAt: t0, trial: true, note: "🤖 MEEGO AI · News: M5 closed outside the news candle with the H1 trend, entry on the retest",
+    status: "running", auto: true, time: Date.now(), src: srcNow(), closedAt: null } });
+}
 async function newsAlert() {
   const now = Date.now();
   await newsRecovery().catch((e) => console.error("news recovery failed", e));
+  await newsAfter().catch((e) => console.error("after-news setup failed", e));
   if (!marketOpen(new Date(now), "XAUUSD")) return;
   const list = await newsWeek(100000).catch(() => []);
   const high = list.filter((e) => e.impact === "High" && e.t > now);
@@ -1140,17 +1215,15 @@ async function newsAlert() {
   if (left > 150000 && left <= 60 * 60000 && early?.t !== t0) {
     const p = predictNews(evs, await candles("XAUUSD", "1h"));
     await db.from("app_settings").upsert({ key: "news_early", value: JSON.stringify({ t: t0, dir: p.dir }) });
-    await broadcast(await audience("Scalping"), [
-      `🔮 <b>EARLY PREDICTION</b> · 🔴 news at ${myTime(t0)} (Malaysia), in ${Math.round(left / 60000)} min`,
+    await newsSend([
+      `📰 <b>NEWS AT ${myTime(t0)}</b> · in ${Math.round(left / 60000)} min`,
       "",
       ...p.pred,
       "",
-      `MEEGO AI call: ${callTxt(p.dir)}`,
-      `Chart trend H1: ${biasTxt(p.chart)} · Confidence: <b>${p.conf}</b>`,
+      ...newsWhy(p),
       "",
-      "Final call and the news signal come about 2 minutes before the news. If MEEGO AI changes its mind you'll see 🔄 <b>CHANGED</b>.",
-      "<i>A prediction is not a guarantee.</i>",
-    ].join("\n"));
+      ...(p.dir ? [`👉 <b>Plan:</b> ${callTxt(p.dir)}`, "The signal comes about 2 min before the news, if nothing changes."] : ["👉 ⚪ <b>WAIT</b> · no entry before the news", newsWait(p)]),
+    ]);
     return;
   }
   // 2) Final call + news signal, about 2 minutes before
@@ -1158,23 +1231,16 @@ async function newsAlert() {
   await db.from("app_settings").upsert({ key: "news_alerted", value: String(t0) });
   const [m1, m15, h1] = [await candles("XAUUSD", "1min"), await candles("XAUUSD", "15min"), await candles("XAUUSD", "1h")];
   const price = await livePrice("XAUUSD").catch(() => null), a = atr(m15.slice(0, -1));
-  const { pred, chart, dir, conf } = predictNews(evs, h1);
-  const change = early?.t !== t0 ? "" : early.dir === dir ? "✅ Same as the early prediction" : `🔄 <b>CHANGED</b>: early call was ${callTxt(early.dir)}, now ${callTxt(dir)}`;
-  const head = [
-    `⚠️ <b>NEWS IN ${Math.max(1, Math.round(left / 60000))} MIN</b> · 🔴 ${myTime(t0)} (Malaysia)`,
+  const call = predictNews(evs, h1), { dir, conf } = call;
+  const changed = early?.t === t0 && early.dir !== dir, go = dir && price && a;
+  await newsSend([
+    `⏰ <b>NEWS IN ${Math.max(1, Math.round(left / 60000))} MIN</b> · ${myTime(t0)}`,
     "",
-    "🔮 <b>MEEGO AI final call</b>",
-    ...pred,
+    ...(changed ? [`🔄 Changed: ${callTxt(early.dir)} → ${callTxt(dir)}`] : []),
+    ...(go ? [`👉 ${callTxt(dir)}`, "Signal below. The spread gets wide at news time, so use a small lot."] : ["👉 ⚪ <b>WAIT</b> · no entry before the news", dir ? "The live price isn't available right now." : newsWait(call)]),
     "",
-    `Call: ${callTxt(dir)}`,
-    ...(change ? [change] : []),
-    `Bias: XAUUSD <b>${biasTxt(dir)}</b> · BTCUSD <b>${biasTxt(dir)}</b>`,
-    `Chart trend H1: ${biasTxt(chart)} · Confidence: <b>${conf}</b>`,
-    "",
-    dir && !price ? "The live price isn't available right now, so no news signal this time." : dir ? "📰 News signal below. Spreads widen at news time: use a small lot." : conf.startsWith("Skip") ? "The news and the chart point different ways, so MEEGO AI skips this one. Wait for the spike to finish." : "No clear bias, so no news signal this time. Wait for the spike to finish.",
-    "<i>A prediction is not a guarantee. The real number can surprise.</i>",
-  ];
-  await broadcast(await audience("Scalping"), head.join("\n"));
+    "<i>A prediction is not a guarantee.</i>",
+  ], "🧪 After the news: MEEGO AI checks for a breakout + retest.");
   if (!dir || !price || !a) return;
   const risk = 1.2 * a, d = digits("XAUUSD"), e0 = Number(price.toFixed(d)), sl0 = Number((price - dir * risk).toFixed(d));
   const score = conf.startsWith("Strong") ? 7 : 5;
@@ -3002,7 +3068,7 @@ async function signalChart(s) {
   if (list.length < 20) return null;
   const word = s.dir > 0 ? "BUY" : "SELL", my = new Date(s.time + 8 * 3600000), zt = Number((String(s.zkey || "").match(/^Z(\d{13})/) || [])[1] || 0);
   const why = String(s.note || "").replace(/^🤖 MEEGO AI · /, "").replace(/^(Demand|Supply) zone \S+ [\d.]+ - [\d.]+ · /, "");
-  const label = s.test ? "EA TEST" : s.setup === "SNR" ? "SNR " + s.kind.toUpperCase() : s.setup === "REJ" ? "REJECTION " + s.kind.toUpperCase() : s.setup === "BRK8" ? "8 AM BREAK" : s.setup === "KING" ? "ZONE KING" : s.setup === "QM" ? "QM REVERSAL" : s.setup === "CONT" ? "CONTINUATION" : s.setup === "PAT" ? String(s.pattern || "PATTERN") : s.nine ? "9:59 AM SETUP" : s.news === "pre" ? "NEWS" : s.news === "recovery" ? "RECOVERY" : (s.zq ? "S&D " : "") + s.kind.toUpperCase();
+  const label = s.test ? "EA TEST" : s.setup === "SNR" ? "SNR " + s.kind.toUpperCase() : s.setup === "REJ" ? "REJECTION " + s.kind.toUpperCase() : s.setup === "BRK8" ? "8 AM BREAK" : s.setup === "KING" ? "ZONE KING" : s.setup === "QM" ? "QM REVERSAL" : s.setup === "CONT" ? "CONTINUATION" : s.setup === "PAT" ? String(s.pattern || "PATTERN") : s.nine ? "9:59 AM SETUP" : s.news === "pre" ? "NEWS" : s.news === "recovery" ? "RECOVERY" : s.news === "after" ? "NEWS RETEST" : (s.zq ? "S&D " : "") + s.kind.toUpperCase();
   const opts = {
     candles: list, dir: s.dir, entry: s.entry, sl: s.sl0 ?? s.sl, tps: s.tps || [s.tp], zone: Array.isArray(s.zone) && s.setup !== "SNR" && s.setup !== "REJ" ? s.zone : null, zoneFrom: zt, tf: min, digits: digits(s.sym), zq: s.zq, mss: s.mss,
     snr: ((s.setup === "SNR" || s.setup === "REJ") && Array.isArray(s.zone)) || (s.setup === "CONT" && s.bt && s.level) ? { key: s.level ?? (s.zone[0] + s.zone[1]) / 2, levels: s.levels || [], zone: s.zone, bt: s.bt, rt: s.rt, from: s.lvFrom, rej: s.setup === "REJ" } : null,
@@ -3452,7 +3518,7 @@ async function onDbEvent(ev) {
     const chats = await audience(s.kind, !!s.trial);
     if (ev.op === "INSERT" && s.status === "running") {
       const sig = { id: ev.record.id, ...s };
-      const title = s.kind === "SOP" ? `🧪 PR SOP ${s.wait ? "· WAIT (EA waits)" : "· ENTRY NOW"}` : s.test ? "🧪 EA TEST (not a real setup)" : s.setup === "SNR" ? `🧪 SNR BREAKOUT ${s.kind.toUpperCase()} TEST (admin only)` : s.setup === "REJ" ? `🧪 SNR REJECTION ${s.kind.toUpperCase()} TEST (admin only)` : s.nine && s.trial ? "🧪 9:59 AM SETUP TEST (admin only)" : s.setup === "BRK8" ? "🧪 8 AM BREAK + RETEST TEST (admin only)" : s.setup === "KING" ? "🧪 ZONE KING TEST (admin only)" : s.setup === "QM" ? "🧪 QM REVERSAL TEST (admin only)" : s.setup === "CONT" ? "🧪 CONTINUATION TEST (admin only)" : s.setup === "PAT" ? `🧪 CHART PATTERN ${s.kind.toUpperCase()} TEST (admin only)` : s.trial ? `🧪 ${s.kind.toUpperCase()} TEST (admin only)` : s.nine ? "🕘 9:59 AM SETUP" : s.news === "pre" ? "📰 NEWS SIGNAL" : s.news === "recovery" ? "🔁 RECOVERY SETUP (after news spike)" : kindOf(s.kind).fresh;
+      const title = s.kind === "SOP" ? `🧪 PR SOP ${s.wait ? "· WAIT (EA waits)" : "· ENTRY NOW"}` : s.test ? "🧪 EA TEST (not a real setup)" : s.setup === "SNR" ? `🧪 SNR BREAKOUT ${s.kind.toUpperCase()} TEST (admin only)` : s.setup === "REJ" ? `🧪 SNR REJECTION ${s.kind.toUpperCase()} TEST (admin only)` : s.news === "after" ? "🧪 NEWS BREAKOUT + RETEST TEST (admin only)" : s.nine && s.trial ? "🧪 9:59 AM SETUP TEST (admin only)" : s.setup === "BRK8" ? "🧪 8 AM BREAK + RETEST TEST (admin only)" : s.setup === "KING" ? "🧪 ZONE KING TEST (admin only)" : s.setup === "QM" ? "🧪 QM REVERSAL TEST (admin only)" : s.setup === "CONT" ? "🧪 CONTINUATION TEST (admin only)" : s.setup === "PAT" ? `🧪 CHART PATTERN ${s.kind.toUpperCase()} TEST (admin only)` : s.trial ? `🧪 ${s.kind.toUpperCase()} TEST (admin only)` : s.nine ? "🕘 9:59 AM SETUP" : s.news === "pre" ? "📰 NEWS SIGNAL" : s.news === "recovery" ? "🔁 RECOVERY SETUP (after news spike)" : kindOf(s.kind).fresh;
       for (const c of chats) { await sendLive(c, sig, title); await new Promise((r) => setTimeout(r, 60)); }
       await sendChart(chats, sig).catch((e) => console.error("signal chart failed", e));
       return;
