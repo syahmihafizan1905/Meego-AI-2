@@ -76,11 +76,16 @@ async function account(chatId) {
 }
 const canSee = (a, _kind) => a.admin || !!a.tier; // every plan sees everything, only the days differ (admin, 24 Dec 2026)
 // Auto signals of these kinds go to the admin only while they are being tested (news signals, the 9:59 AM setup and /post are not affected).
-// To send them to customers again, take the kind out of this list.
-const TRIAL = ["Scalping", "Intraday", "Swing"];
+// Open to every member since 25 Dec 2026 (admin: "buka smua swing skali"). To hide a kind from customers again, put it back in TRIAL.
+const TRIAL = [];
+// Members see these kinds with a BETA line, because the rules are new and have no real results yet. Empty = no BETA line.
+const BETA = ["Scalping", "Intraday", "Swing"];
+const autoTag = (kind) => (TRIAL.includes(kind) ? { trial: true } : BETA.includes(kind) ? { beta: true } : {});
+const BETA_LINE = "🧪 <b>BETA</b>: new rules, still being tested. Please try it on a demo account first.";
+const BETA_PLAN = "🧪 Auto Scalping, Intraday and Swing signals are in BETA: new rules, still being tested. Try them on a demo account first.";
 // Closed on the admin's yes, 25 Dec 2026, to lose less (real signals since 23 Nov: Continuation 0 wins of 4, Swing 0 of 2). true = on again.
 // Also closed that day: SNR breakout M3 (SNRP) and SNR rejection Intraday (REJ_ON).
-const SWING_ON = false, CONT_ON = false;
+const SWING_ON = true, CONT_ON = false; // Swing on again the same day, on the admin's request
 const off = (k) => TRIAL.includes(k);
 const trialText = TRIAL.join(", ").replace(/, ([^,]*)$/, " and $1");
 const canSeeSignal = (a, s) => canSee(a, s.kind) && (a.admin || !s.trial);
@@ -192,6 +197,7 @@ function signalText(s, title, live) {
   if (lg) lines.push(lg);
   if (s.zq) lines.push(`Zone strength: ${ZQ_ICON[s.zq] || ""} <b>${s.zq}</b>`);
   if (s.setup === "PAT" && s.pattern) lines.push(`📐 Pattern: <b>${esc(s.pattern)}</b>${s.ptf ? " " + MTF(s.ptf) : ""}`);
+  if (s.beta && (!s.status || s.status === "running")) lines.push(BETA_LINE);
   if (s.setup === "PAT") lines.push(PAT_CHECK); // chart pattern signals (admin, 24 Dec 2026)
   lines.push(...rateLines(s));
   if (s.score && !s.conf) lines.push(`Rating Setup: <b>${grade(s.score)}</b>`);
@@ -484,7 +490,7 @@ async function cmdStrategy(chatId) {
     "• 🖼 Chart Scanner: AI baca screenshot chart → arah, entry, SL, TP.",
   ].join(NL), { reply_markup: ADMIN_MENU });
   await send(chatId, [
-    "<b>🧪 TRIAL (kau sahaja, belum ke customer)</b>",
+    "<b>📡 SETUP AUTO</b> · dihantar ke customer dengan label 🧪 BETA (sejak 25 Dis)",
     "",
     "<b>4. 🕘 9:59 AM setup</b> · DIHENTIKAN 3 Dis",
     "• 9:55 pagi: heads-up. 9:59 pagi: semak candle H1 9–10 pagi (Malaysia).",
@@ -507,13 +513,14 @@ async function cmdStrategy(chatId) {
     "<b>4e. 🔄 QM Reversal M15</b> (baru · Jutsu verse)",
     "• L → H → LL (sapu bawah L) → HH (tutup tembus H). Harga balik ke paras L, candle pengesahan → entry. SL bawah wick retest. TP 1R/2R/3R.",
     "• Backtest 20 bulan: QM +9.7R (130 trade). Continuation sebagai entry kedua, 12 bulan: 47 trade, TP1 49%, +410 pips.",
-    "",
+  ].join(NL), { reply_markup: ADMIN_MENU });
+  await send(chatId, [ // its own message: Telegram allows 4,096 characters
     "<b>5. S&amp;D zone (Supply &amp; Demand)</b>",
     "• Zone = base (candle kecil), lepas tu harga lari kuat (≥ 1.5× ATR) dan MESTI pecah structure (BOS). Zone mesti fresh dan belum ditembus (close).",
     "• Tak boleh lawan trend kuat (struktur HH/HL + EMA50).",
     "• ⚡ <b>Scalping</b>: DIHENTIKAN 2 Dis (entry terus tanpa pengesahan, rugi dalam backtest dan live). Scalping guna SNR sahaja.",
     "• 📈 <b>Intraday</b>: zone M15 (MSS di M5) atau zone H1 (MSS di M15) + ruang ≥ 1.5R ke swing seterusnya. SL 30–200 pips.",
-    "• ⭐ <b>Swing</b>: DIHENTIKAN 25 Dis untuk semua setup (SL besar, signal sebenar 0 menang daripada 2).",
+    "• ⭐ <b>Swing</b>: zone H4 (MSS di M15) atau zone D1 (MSS di H1), trend D1. SL 60–600 pips.",
     "• ✅ MSS = harga balik ke zone, lepas tu candle timeframe kecil close lepasi swing terakhir. Baru masuk.",
     "• Kekuatan zone dalam signal: 🔥 STRONGEST, 💪 STRONG atau ⚠️ WEAK (laju harga lari + berapa candle dalam base). Label sahaja, bukan jaminan menang.",
     "",
@@ -526,21 +533,21 @@ async function cmdStrategy(chatId) {
     "• Entry = candle terakhir tutup menjauhi level. SL di belakang level / wick retest.",
     `• ⚡ Scalping: ${tfs("Scalping")}, SL ${k("Scalping").min}–${k("Scalping").max} pips · backtest dengan FVG: M5 +5.5R`,
     `• 📈 Intraday: ${tfs("Intraday")}, SL ${k("Intraday").min}–${k("Intraday").max} pips · backtest dengan FVG: M15 +11.1R, H1 +1R`,
-    "• ⭐ Swing: DIHENTIKAN 25 Dis · Breakout M3 pun ditutup.",
+    `• ⭐ Swing: ${tfs("Swing")}, SL ${k("Swing").min}–${k("Swing").max} pips (D1 sampai 1500), FVG tak wajib · Breakout M3 ditutup.`,
     "• Satu breakout = satu signal sahaja (Scalping dulu, lepas tu Intraday).",
     "",
     "<b>7. SNR rejection (reject support → BUY, reject resistance → SELL)</b>",
     "• Level dah dihormat 2+ kali. Harga datang balik, tak tutup tembus, candle pin bar / engulfing → entry. SL belakang wick.",
-    "• Scalping sahaja: M5 atau M3, setiap timeframe sendiri.",
-    "• Status: Scalping ON · Intraday DITUTUP 25 Dis (backtest rugi) · Swing DITUTUP 25 Dis.",
-    "• Untuk 6 dan 7: support mesti ada bentuk V, resistance bentuk A, dan mesti ada <b>FVG</b> yang belum diisi dekat dengan entry.",
+    "• Setiap timeframe sendiri: Scalping M5 atau M3, Swing D1 atau H4.",
+    "• Status: Scalping ON · Intraday DITUTUP 25 Dis (backtest rugi) · Swing ON.",
+    "• Untuk 6 dan 7: support mesti ada bentuk V, resistance bentuk A, dan mesti ada <b>FVG</b> yang belum diisi dekat dengan entry (Scalping &amp; Intraday).",
     "",
     "<b>🎯 TP &amp; pengurusan</b>",
     "• ⚡ Scalping: TP1 50–100, TP2 100–200, TP3 200–500 pips.",
     "• 📈 Intraday: TP1 ≥ 100, TP2 ≥ 150, TP3 ≥ 200 pips.",
     "• ⭐ Swing: TP1 1.5R (≥ 100 pips), TP2 2R, TP3 3R.",
     "• Bot kira: tutup 1/3 setiap TP, SL ke entry atau +10 pips lepas TP1.",
-    "• Had: Scalping 5/hari, Intraday 3/hari, satu running setiap jenis.",
+    "• Had: Scalping 5/hari, Intraday 3/hari, Swing 2/hari, satu running setiap jenis.",
     "",
     "<b>🤖 EA 1.31</b>",
     "• Layer dalam zone: limit setiap 10 pips (setup limit), atau tambah layer bila harga 10 pips lebih dalam (setup instant).",
@@ -2294,7 +2301,7 @@ async function snrScan(sym, G, all, kind) {
   for (const f of ["entry", "sl"]) s[f] = Number(s[f].toFixed(d));
   Object.assign(s, tpPlan(sym, s.dir, s.entry, s.sl, kind === "Swing" ? SWING_TP : kind === "Intraday" ? INTRADAY_TP : TP_PLAN));
   Object.assign(s, rateSetup(G, s, "SNR", kind, kk.bt));
-  await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, ...s, status: "running", auto: true, trial: true, time: Date.now(), src: srcNow(), closedAt: null } });
+  await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, ...s, status: "running", auto: true, ...autoTag(kind), time: Date.now(), src: srcNow(), closedAt: null } });
 }
 /* ---------- SNR rejection / bounce (gold), admin-only trial ---------- */
 // Admin, 3 Dec 2026: "price reject resistance -> cari sell, reject support -> cari buy", on every timeframe on its own.
@@ -2372,7 +2379,7 @@ async function rejScan(sym, G, all, kind) {
   for (const f of ["entry", "sl"]) s[f] = Number(s[f].toFixed(d));
   Object.assign(s, tpPlan(sym, s.dir, s.entry, s.sl, kind === "Swing" ? SWING_TP : kind === "Intraday" ? INTRADAY_TP : TP_PLAN));
   Object.assign(s, rateSetup(G, s, "REJ", kind, kk.bt));
-  await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, ...s, status: "running", auto: true, trial: true, time: Date.now(), src: srcNow(), closedAt: null } });
+  await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, ...s, status: "running", auto: true, ...autoTag(kind), time: Date.now(), src: srcNow(), closedAt: null } });
 }
 /* ---------- Zone King + compression (gold M30), admin-only trial ---------- */
 // From the CMS / Mansor Sapari video "Rahsia Sharp Entry dalam Zone King" (2 Dec 2026):
@@ -2517,7 +2524,7 @@ async function cqScan(sym, G, all, setup) {
     const lv = Number(q.lvl.toFixed(d)), cont = setup === "CONT"; // both enter at market after the confirmation candle
     await db.from("signals").insert({ id: crypto.randomUUID(), data: {
       kind: "Intraday", sym, ...s, ...tpPlan(sym, s.dir, s.entry, s.sl, CQ_TP), ...rateSetup(G, s, setup, "Intraday", CQ.tf), zkey: q.key, level: lv,
-      order: "instant", life: CQ.life, setup, trial: true, auto: true, ...(cont ? { bt: q.bt, rt: q.rt, first: first.id ?? null } : {}),
+      order: "instant", life: CQ.life, setup, ...autoTag("Intraday"), auto: true, ...(cont ? { bt: q.bt, rt: q.rt, first: first.id ?? null } : {}),
       note: cont
         ? `🤖 MEEGO AI · Continuation M15 · ${s.dir > 0 ? "uptrend" : "downtrend"} · retest of ${lv}`
         : `🤖 MEEGO AI · QM Reversal M15 · retest of ${lv}`,
@@ -2617,7 +2624,7 @@ async function autoScan() {
       for (const k of ["entry", "sl"]) s[k] = Number(s[k].toFixed(digits(sym)));
       Object.assign(s, tpPlan(sym, s.dir, s.entry, s.sl, own && kind === "Swing" ? SWING_TP : snd && kind === "Intraday" ? INTRADAY_TP : TP_PLAN));
       if (snd && s.zt) Object.assign(s, rateSetup(sndG, s, "SND", kind, s.zt));
-      await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, ...s, status: "running", auto: true, ...(TRIAL.includes(kind) ? { trial: true } : {}), time: Date.now(), src: srcNow(), closedAt: null } });
+      await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, ...s, status: "running", auto: true, ...autoTag(kind), time: Date.now(), src: srcNow(), closedAt: null } });
     }
     if (snd) for (const kind of [...(SWING_ON ? ["Swing"] : []), "Scalping", "Intraday"]) await snrScan(sym, sndG, all, kind).catch((e) => console.error("SNR breakout failed", kind, e));
     if (snd) for (const kind of [...(SWING_ON ? ["Swing"] : []), "Scalping", "Intraday"]) await rejScan(sym, sndG, all, kind).catch((e) => console.error("SNR rejection failed", kind, e));
@@ -2747,7 +2754,7 @@ async function showPlans(chatId, intro) {
     ...TIERS.map((t) => `${t === "Ultimate" ? "⭐" : "•"} <b>${t}</b> · RM${pr[t].rm} for ${pr[t].days} days`),
     "",
     `You get: ${off("Scalping") ? "" : "⚡ Scalping, "}${off("Intraday") ? "" : "📈 Intraday, "}${off("Swing") ? "" : "⭐ Swing, "}📰 News signals, 🧭 Direction, 🖼 Chart Scanner, 📊 History.`,
-    ...(TRIAL.length ? [`🧪 Auto ${trialText} signals are being re-tested, so they're not included right now.`] : []),
+    ...(TRIAL.length ? [`🧪 Auto ${trialText} signals are being re-tested, so they're not included right now.`] : BETA.length ? [BETA_PLAN] : []),
     "",
     "👇 Choose a plan, then how you want to pay:",
   ];
@@ -2764,7 +2771,7 @@ async function sendPayInfo(chatId, a, tier, b, payId, many) {
     `📦 Plan: <b>${tier}</b> (${pr.days} days)`,
     `💰 Amount: <b>RM${pr.rm}</b>`,
     `📅 Active until <b>${addDays(base, pr.days)}</b> if approved today`,
-    ...(TRIAL.length ? [`🧪 Auto ${trialText} signals are being re-tested, so they're not included right now.`] : []),
+    ...(TRIAL.length ? [`🧪 Auto ${trialText} signals are being re-tested, so they're not included right now.`] : BETA.length ? [BETA_PLAN] : []),
     "",
     qr ? "📲 <b>Scan the QR</b> above, or transfer to:" : "Transfer to:",
     `🏦 <b>${esc(b.bank)}</b>`, `👤 ${esc(b.name)}`, `🔢 <code>${esc(b.acc)}</code> (tap to copy)`,
@@ -3205,7 +3212,7 @@ async function grant(u, tier, days) {
   const base = u.plan_end && u.tier && u.plan_end >= today() ? u.plan_end : today(); // days left are always kept: all plans have the same access
   const end = addDays(base, days);
   await db.from("telegram_users").update({ tier, plan_end: end }).eq("chat_id", u.chat_id);
-  await welcome(u.chat_id, `🎉 Welcome to <b>MEEGO AI</b>! Your <b>${tier}</b> plan is active until <b>${end}</b>.\n\nYou'll get new signals here automatically. Tap ⚡ Scalping, 📈 Intraday or ⭐ Swing to see what's running.${TRIAL.length ? ` Auto ${trialText} signals are being re-tested and aren't sent right now; news signals and the admin's signals are.` : ""}`, { reply_markup: MENU });
+  await welcome(u.chat_id, `🎉 Welcome to <b>MEEGO AI</b>! Your <b>${tier}</b> plan is active until <b>${end}</b>.\n\nYou'll get new signals here automatically. Tap ⚡ Scalping, 📈 Intraday or ⭐ Swing to see what's running.${TRIAL.length ? ` Auto ${trialText} signals are being re-tested and aren't sent right now; news signals and the admin's signals are.` : BETA.length ? `\n\n${BETA_PLAN}` : ""}`, { reply_markup: MENU });
   return end;
 }
 // Admin picked customer + plan + days. If the customer hasn't pressed START yet, save it and it turns on when they do.
@@ -4017,7 +4024,7 @@ async function patternSignal(all, c, q, tf, G) {
   for (const f of ["entry", "sl"]) s[f] = Number(s[f].toFixed(2));
   return {
     kind, sym: "XAUUSD", ...s, ...tpPlan("XAUUSD", d, s.entry, s.sl, kind === "Swing" ? SWING_TP : INTRADAY_TP), ...rateSetup(G, s, "PAT", kind, tf), zkey, setup: "PAT", pattern: q.name, ptf: tf,
-    level: Number(q.neck.toFixed(2)), target: Number(q.target.toFixed(2)), order: "instant", life: k.life, trial: true, auto: true,
+    level: Number(q.neck.toFixed(2)), target: Number(q.target.toFixed(2)), order: "instant", life: k.life, ...autoTag(kind), auto: true,
     note: `🤖 MEEGO AI · ${q.name} ${MTF(tf)} · closed ${d > 0 ? "above" : "below"} ${q.neck.toFixed(2)} · target ${q.target.toFixed(2)}`,
     status: "running", src: srcNow(), closedAt: null };
 }
@@ -4083,6 +4090,8 @@ async function audience(kind, trial = false) {
 async function broadcast(chats, text) {
   for (const c of chats) { await send(c, text); await new Promise((r) => setTimeout(r, 60)); }
 }
+const setupOf = (s) => s.setup === "SNR" ? "SNR BREAKOUT" : s.setup === "REJ" ? "SNR REJECTION" : s.setup === "QM" ? "QM REVERSAL" : s.setup === "CONT" ? "CONTINUATION" : s.setup === "PAT" ? "CHART PATTERN"
+  : s.setup === "BRK8" ? "8 AM BREAK" : s.setup === "KING" ? "ZONE KING" : s.nine ? "9:59 AM" : s.news === "ai" ? "AI NEWS" : s.news ? "NEWS" : /^Z\d/.test(String(s.zkey || "")) ? "S&amp;D" : "";
 async function onDbEvent(ev) {
   if (ev.event === "signals") {
     const s = ev.record?.data, old = ev.old?.data;
@@ -4090,15 +4099,14 @@ async function onDbEvent(ev) {
     const chats = await audience(s.kind, !!s.trial);
     if (ev.op === "INSERT" && s.status === "running") {
       const sig = { id: ev.record.id, ...s };
-      const title = s.kind === "SOP" ? `🧪 PR SOP ${s.wait ? "· WAIT (EA waits)" : "· ENTRY NOW"}` : s.test ? "🧪 EA TEST (not a real setup)" : s.setup === "SNR" ? `🧪 SNR BREAKOUT ${s.kind.toUpperCase()} TEST (admin only)` : s.setup === "REJ" ? `🧪 SNR REJECTION ${s.kind.toUpperCase()} TEST (admin only)` : s.news === "ai" ? "🧪 AI NEWS SIGNAL TEST (admin only)" : s.news === "after" ? "🧪 NEWS BREAKOUT TEST (admin only)" : s.nine && s.trial ? "🧪 9:59 AM SETUP TEST (admin only)" : s.setup === "BRK8" ? "🧪 8 AM BREAK + RETEST TEST (admin only)" : s.setup === "KING" ? "🧪 ZONE KING TEST (admin only)" : s.setup === "QM" ? "🧪 QM REVERSAL TEST (admin only)" : s.setup === "CONT" ? "🧪 CONTINUATION TEST (admin only)" : s.setup === "PAT" ? `🧪 CHART PATTERN ${s.kind.toUpperCase()} TEST (admin only)` : s.trial ? `🧪 ${s.kind.toUpperCase()} TEST (admin only)` : s.nine ? "🕘 9:59 AM SETUP" : s.news === "pre" ? "📰 NEWS SIGNAL" : s.news === "recovery" ? "🔁 RECOVERY SETUP (after news spike)" : kindOf(s.kind).fresh;
+      const title = s.kind === "SOP" ? `🧪 PR SOP ${s.wait ? "· WAIT (EA waits)" : "· ENTRY NOW"}` : s.test ? "🧪 EA TEST (not a real setup)" : s.setup === "SNR" && s.trial ? `🧪 SNR BREAKOUT ${s.kind.toUpperCase()} TEST (admin only)` : s.setup === "REJ" && s.trial ? `🧪 SNR REJECTION ${s.kind.toUpperCase()} TEST (admin only)` : s.news === "ai" ? "🧪 AI NEWS SIGNAL TEST (admin only)" : s.news === "after" ? "🧪 NEWS BREAKOUT TEST (admin only)" : s.nine && s.trial ? "🧪 9:59 AM SETUP TEST (admin only)" : s.setup === "BRK8" ? "🧪 8 AM BREAK + RETEST TEST (admin only)" : s.setup === "KING" ? "🧪 ZONE KING TEST (admin only)" : s.setup === "QM" && s.trial ? "🧪 QM REVERSAL TEST (admin only)" : s.setup === "CONT" && s.trial ? "🧪 CONTINUATION TEST (admin only)" : s.setup === "PAT" && s.trial ? `🧪 CHART PATTERN ${s.kind.toUpperCase()} TEST (admin only)` : s.trial ? `🧪 ${s.kind.toUpperCase()} TEST (admin only)` : s.nine ? "🕘 9:59 AM SETUP" : s.news === "pre" ? "📰 NEWS SIGNAL" : s.news === "recovery" ? "🔁 RECOVERY SETUP (after news spike)" : kindOf(s.kind).fresh + (setupOf(s) ? " · " + setupOf(s).replace("&amp;", "&") : "") + (s.beta ? " 🧪 BETA" : "");
       for (const c of chats) { await sendLive(c, sig, title); await new Promise((r) => setTimeout(r, 60)); }
       await sendChart(chats, sig).catch((e) => console.error("signal chart failed", e));
       return;
     }
     const label = `${s.trial ? "🧪 " : ""}${s.dir > 0 ? "BUY" : "SELL"}${s.order === "limit" ? " LIMIT" : ""} <b>${esc(s.sym)}</b>`;
     // which setup and which type, for the TP / result messages (admin, 3 Dec 2026)
-    const setupName = s.setup === "SNR" ? "SNR BREAKOUT" : s.setup === "REJ" ? "SNR REJECTION" : s.setup === "QM" ? "QM REVERSAL" : s.setup === "CONT" ? "CONTINUATION" : s.setup === "PAT" ? "CHART PATTERN"
-      : s.setup === "BRK8" ? "8 AM BREAK" : s.setup === "KING" ? "ZONE KING" : s.nine ? "9:59 AM" : s.news === "ai" ? "AI NEWS" : s.news ? "NEWS" : /^Z\d/.test(String(s.zkey || "")) ? "S&amp;D" : "";
+    const setupName = setupOf(s);
     const who = `${s.dir > 0 ? "🟢 BUY" : "🔴 SELL"} <b>${esc(s.sym)}</b> · ${setupName ? setupName + " · " : ""}${esc(String(s.kind || "").toUpperCase())}${s.trial ? " 🧪" : ""}`;
     if (ev.op === "UPDATE" && old?.wait && !s.wait && s.status === "running") {
       const sig = { id: ev.record.id, ...s }, title = "✅ PR SOP · ENTRY NOW (dashboard ready)";
@@ -4241,7 +4249,7 @@ async function cmdChat(chatId, a, text) {
   const { error } = await save(n + 1, past); // counted before the answer, so many messages at once can't pass the limit
   if (error) { console.error("chat count failed", error); return send(chatId, "The chatbot is busy. Please try again in a minute."); }
   await tg("sendChatAction", { chat_id: chatId, action: "typing" });
-  const status = TRIAL.length ? `Right now the automatic ${trialText} signals are being re-tested and are NOT sent to members (the admin sees them as trial signals). Members get the news signals and the signals the admin posts. Say this honestly when someone asks why there are few signals.` : "Automatic signals are on for all plans that include them.";
+  const status = TRIAL.length ? `Right now the automatic ${trialText} signals are being re-tested and are NOT sent to members (the admin sees them as trial signals). Members get the news signals and the signals the admin posts. Say this honestly when someone asks why there are few signals.` : BETA.length ? "The automatic Scalping, Intraday and Swing signals are sent to all members, but they are in BETA: the rules are new (25 Dec 2026), there are no proven live results yet, and losses are to be expected. Advise a demo account first and small risk. Say this honestly when someone asks how good they are; never promise profit." : "Automatic signals are on for all plans that include them.";
   let out = "";
   try {
     const res = await anthropic.messages.create({
