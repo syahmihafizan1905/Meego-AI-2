@@ -3223,7 +3223,7 @@ async function onDbEvent(ev) {
     }
     if (ev.op === "UPDATE" && old && s.status === "running" && s.tps && (s.tpHit || 0) > (old.tpHit || 0)) {
       const n = s.tpHit, p = pipsBetween(s.tps[n - 1], s.entry, s.sym);
-      await broadcast(chats, `🔥 <b>TP${n}/${s.tps.length} HIT WITH +${p} PIPS</b> ${"✅".repeat(n)}\n${who}\nClose 1/3 of the lot · move SL to <b>${n === 1 ? "entry (breakeven)" : "TP1"}</b> <code>${px(s.sl, s.sym)}</code>`);
+      await broadcast(chats, `🔥 <b>TP${n}/${s.tps.length} HIT WITH +${p} PIPS</b> ${"✅".repeat(n)}\n${who}\n<b>Close Half and Secure Your Profit</b> · move SL to <b>${n === 1 ? "entry (breakeven)" : "TP1"}</b> <code>${px(s.sl, s.sym)}</code>`);
       return refreshLive();
     }
     if (ev.op === "UPDATE" && old && old.status !== s.status && ["tp", "sl", "be", "closed"].includes(s.status)) {
