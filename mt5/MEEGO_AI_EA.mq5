@@ -4,7 +4,7 @@
 //|  Get your key by sending /ea to the bot.                          |
 //+------------------------------------------------------------------+
 #property copyright "MEEGO AI"
-#property version   "1.35"
+#property version   "1.36"
 #property description "Copies MEEGO AI gold signals into MT5: draws the zone, enters while price is in it, TP1/TP2/TP3,"
 #property description "locks profit (+50 pips: SL +20, +100 pips: closes half, SL +50), removes a zone once it is no longer valid."
 #property description "Tools > Options > Expert Advisors > Allow WebRequest for the MEEGO URL first."
@@ -539,10 +539,11 @@ void DrawLabel(string name, datetime t, double price, color c, string text, bool
 void DrawZones()
   {
    string keep = "";
+   int only = InpDrawPlan ? NewestSig() : -1;   // 1.36: with the trade plan on, only the newest signal's zone (no overlapping drawings)
    if(InpDrawZone && _Symbol == g_sym)
       for(int i = 0; i < ArraySize(g_sigs); i++)
         {
-         if(!HasZone(g_sigs[i]) || !Wanted(g_sigs[i]) || (g_sigs[i].status != "running" && !HasAny(g_sigs[i].id8)) || !ZoneValid(g_sigs[i])) continue;
+         if((InpDrawPlan && i != only) || !HasZone(g_sigs[i]) || !Wanted(g_sigs[i]) || (g_sigs[i].status != "running" && !HasAny(g_sigs[i].id8)) || !ZoneValid(g_sigs[i])) continue;
          color  c = g_sigs[i].dir > 0 ? clrMediumSeaGreen : clrTomato;
          string t = "MEEGO " + g_sigs[i].kind + (g_sigs[i].dir > 0 ? " demand" : " supply") + " zone " + DoubleToString(g_sigs[i].zLo, 2) + " - " + DoubleToString(g_sigs[i].zHi, 2);
          long   off = (long)MathRound(((double)TimeTradeServer() - (double)TimeGMT()) / 1800.0) * 1800;   // server clock - UTC
@@ -578,7 +579,8 @@ void DrawZones()
 
 // The trade plan of every running signal (EA 1.35, admin 24 Dec 2026: "ea buat mcm bot tu buat supaya senang nak tengok"):
 // from the signal candle to the right, a red box entry -> SL and a green box entry -> TP3, the ENTRY / SL / TP1 / TP2 / TP3 lines and their prices.
-// Drawing only, it never touches a trade.
+// Only ONE plan at a time (1.36, admin: "terabur, kalau bot bagi setup je baru tanda, jangan bertindih"): the newest signal the bot sent that is still
+// running (or whose trade is still open here). A new setup replaces it. Drawing only, it never touches a trade.
 void PlanRect(string name, datetime t1, datetime t2, double a, double b, color c, double k)
   {
    if(ObjectFind(0, name) < 0)
@@ -610,14 +612,21 @@ void PlanLine(string name, datetime t1, datetime t2, double price, color c, int 
    ObjectSetString(0, lb, OBJPROP_TEXT, text);
    ObjectMove(0, lb, 0, t2, price);
   }
+// The newest signal the bot sent that is still running here (or whose trade is still open), -1 = none
+int NewestSig()
+  {
+   int best = -1;
+   for(int i = 0; i < ArraySize(g_sigs); i++)
+      if(Wanted(g_sigs[i]) && (g_sigs[i].status == "running" || HasAny(g_sigs[i].id8)) && (best < 0 || g_sigs[i].time > g_sigs[best].time)) best = i;
+   return(best);
+  }
 void DrawPlans()
   {
    string keep = "";
-   if(InpDrawPlan && _Symbol == g_sym)
-      for(int i = 0; i < ArraySize(g_sigs); i++)
+   int best = (InpDrawPlan && _Symbol == g_sym) ? NewestSig() : -1;
+   if(best >= 0)
         {
-         Sig s = g_sigs[i];
-         if(!Wanted(s) || (s.status != "running" && !HasAny(s.id8))) continue;
+         Sig s = g_sigs[best];
          long     off = (long)MathRound(((double)TimeTradeServer() - (double)TimeGMT()) / 1800.0) * 1800;   // server clock - UTC
          datetime t1 = (datetime)(s.time / 1000 + off), t2 = (datetime)MathMax((double)(t1 + 30 * PeriodSeconds()), (double)(TimeCurrent() + 12 * PeriodSeconds()));
          double   far = s.tp3 > 0 ? s.tp3 : s.tp2 > 0 ? s.tp2 : s.tp1;
@@ -958,6 +967,6 @@ void OnTimer()
       if(g_sigs[i].status == "running" && !GlobalVariableCheck(GvDone(g_sigs[i].id8))) { waiting++; if(g_sigs[i].ready == 0) sopWait++; }
    g_status = "connected - " + IntegerToString(ArraySize(g_sigs)) + " signals in feed - " + IntegerToString(waiting) + " waiting for entry" + (sopWait > 0 ? " (" + IntegerToString(sopWait) + " PR SOP: dashboard not ready)" : "") + " - " + IntegerToString(OpenSignalCount()) + " open - checked " + TimeToString(TimeLocal(), TIME_MINUTES | TIME_SECONDS);
    string lotTxt = InpFixedLot > 0 ? IntegerToString(InpLayers) + " x " + DoubleToString(InpFixedLot, 2) + " lot" : "risk " + DoubleToString(InpRiskPct, 2) + "%";
-   Comment("MEEGO AI EA 1.35 (" + g_sym + ", " + lotTxt + (TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED) ? "" : ", ALGO TRADING IS OFF") + "): " + g_status + (g_admin && InpSendData ? "\nPrices to the bot: " + g_data : ""));
+   Comment("MEEGO AI EA 1.36 (" + g_sym + ", " + lotTxt + (TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED) ? "" : ", ALGO TRADING IS OFF") + "): " + g_status + (g_admin && InpSendData ? "\nPrices to the bot: " + g_data : ""));
   }
 //+------------------------------------------------------------------+
