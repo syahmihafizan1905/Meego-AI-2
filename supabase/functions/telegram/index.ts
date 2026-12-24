@@ -3514,11 +3514,41 @@ function mtChart(candles, { title, sub, color, digits = 2, must = [], want = [],
   return api;
 }
 // Signal chart: zone or SNR line, the signal candle, entry, SL and TPs
+/* FVG and CHoCH for the signal chart (admin, 25 Dec 2026). Drawing only: they do not decide whether a signal is sent.
+   FVG: three candles whose first and third wicks leave a gap (0.25 x ATR or more) in the signal's direction, not filled yet, in the last 40 candles.
+   CHoCH: a candle closes beyond the last swing against the running structure, in the signal's direction, with no opposite one after it. One of each at most. */
+function chartFvg(c, dir, entry, from = -1) {
+  const a = atr(c), n = c.length, all = [];
+  if (!a) return null;
+  for (let i = Math.max(1, n - 40, from); i < n - 1; i++) {
+    const near = dir > 0 ? c[i - 1].h : c[i - 1].l, far = dir > 0 ? c[i + 1].l : c[i + 1].h; // near = the side that fills last
+    if ((far - near) * dir < 0.25 * a || (c[i].c - c[i].o) * dir <= 0) continue;
+    if (c.slice(i + 2).some((x) => ((dir > 0 ? x.l : x.h) - near) * dir <= 0)) continue; // filled
+    if ((entry - near) * dir <= 0 || (entry - far) * dir > 1.5 * a) continue; // price is already through it, or it is too far away to matter
+    all.push({ i, lo: Math.min(near, far), hi: Math.max(near, far) });
+  }
+  return (from >= 0 && all.find((q) => q.i <= from + 6)) || all.at(-1) || null;
+}
+function chartChoch(c, dir) {
+  const k = 3, n = c.length;
+  let trend = 0, H = null, L = null, last = null;
+  for (let i = k; i < n; i++) {
+    const j = i - k; // a swing counts once `k` candles have closed after it
+    if (j >= k) {
+      const w = c.slice(j - k, j + k + 1);
+      if (c[j].h === Math.max(...w.map((x) => x.h))) H = { i: j, v: c[j].h };
+      if (c[j].l === Math.min(...w.map((x) => x.l))) L = { i: j, v: c[j].l };
+    }
+    if (H && c[i].c > H.v) { if (trend < 0) last = { dir: 1, v: H.v, from: H.i, to: i }; trend = 1; H = null; }
+    else if (L && c[i].c < L.v) { if (trend > 0) last = { dir: -1, v: L.v, from: L.i, to: i }; trend = -1; L = null; }
+  }
+  return last && last.dir === dir && last.to >= n - 60 ? last : null;
+}
 function chartSvg(o) {
   const { candles, title, sub, dir, entry, sl, tps = [], zone = null, zoneFrom = 0, digits = 2, snr = null } = o;
   const g = mtChart(candles, { title, sub, digits, color: dir > 0 ? "#26a69a" : "#ef5350", must: [entry, sl, ...(tps.length ? [tps[0]] : []), ...(zone || []), ...(snr ? [snr.key] : [])], want: tps.slice(1) });
   const { x, y, K, X2, n, step } = g, last = n - 1, xs = x(last) + step / 2, kc = candles[last];
-  if (zone) { const i = zoneFrom ? Math.max(0, candles.findIndex((c) => c.t >= zoneFrom)) : 0; g.box(zone[0], zone[1], dir > 0 ? K.up : K.dn, { from: x(i) - step / 2, to: xs }); const zy = dir > 0 ? y(Math.min(...zone)) + 18 : y(Math.max(...zone)) - 8; g.front.push(g.text(Math.max(18, Math.min(x(i), xs - 260)), zy, 15, dir > 0 ? K.up : K.dn, `${dir > 0 ? "DEMAND" : "SUPPLY"} ZONE ${Math.min(...zone).toFixed(digits)} - ${Math.max(...zone).toFixed(digits)}${o.zq ? " · " + o.zq : ""}`, `${g.bold} ${g.halo}`)); }
+  if (zone) { const i = zoneFrom ? Math.max(0, candles.findIndex((c) => c.t >= zoneFrom)) : 0; g.box(zone[0], zone[1], dir > 0 ? K.up : K.dn, { from: x(i) - step / 2, to: xs }); const zy = dir > 0 ? y(Math.min(...zone)) + 18 : y(Math.max(...zone)) - 8; g.front.push(g.text(Math.max(18, Math.min(x(i), xs - 330)), zy, 15, dir > 0 ? K.up : K.dn, `${dir > 0 ? "DEMAND" : "SUPPLY"} ZONE ${Math.min(...zone).toFixed(digits)} - ${Math.max(...zone).toFixed(digits)}${o.zq ? " · " + o.zq : ""}`, `${g.bold} ${g.halo}`)); }
   if (o.mss && g.inside(o.mss.v)) { // the lower timeframe swing that was broken
     const i = Math.max(0, candles.findLastIndex((c) => c.t <= o.mss.t)), my = y(o.mss.v);
     g.line(o.mss.v, "#f5c542", { width: 2, dash: "7 5", from: x(i), to: xs, tag: false });
@@ -3528,6 +3558,7 @@ function chartSvg(o) {
   const far = tps.filter(g.inside).sort((a, b) => (b - a) * dir)[0];
   g.box(entry, sl, K.dn, { from: xs, op: 0.16, edge: false });
   if (far !== undefined) g.box(entry, far, K.up, { from: xs, op: 0.13, edge: false });
+  const fv = chartFvg(candles, dir, entry, zone && zoneFrom ? candles.findIndex((c) => c.t >= zoneFrom) : -1), ch = o.mss ? null : chartChoch(candles, dir); // S&D charts already show their MSS
   if (snr) {
     // one setup = one SNR line (admin, 25 Dec 2026), with the V (support) or A (resistance) that made it
     if (snr.va) {
@@ -3549,7 +3580,25 @@ function chartSvg(o) {
     g.front.push(g.text(Math.max(18, Math.min(x0, xs - 300)), dir > 0 ? ky + 20 : ky - 9, 16, dir > 0 ? BLUE : RED, `${nm} ${snr.key.toFixed(digits)}`, `${g.bold} ${g.halo}`));
     const near = (i) => ({ top: Math.min(...candles.slice(Math.max(0, i - 5), i + 6).map((c) => y(c.h))), low: Math.max(...candles.slice(Math.max(0, i - 5), i + 6).map((c) => y(c.l))) });
     if (bi >= 0) { const c = candles[bi], ty = dir > 0 ? near(bi).top - 26 : near(bi).low + 36; g.front.push(`<path d="M${x(bi)} ${dir > 0 ? ty + 5 : ty - 15} V${dir > 0 ? y(c.h) - 3 : y(c.l) + 3}" stroke="#f5c542" stroke-width="2"/>` + g.text(Math.min(x(bi), xs - 50), ty, 14, "#f5c542", "BREAKOUT", `${g.bold} ${g.halo} text-anchor="middle"`)); }
-    if (ri >= 0) { const c = candles[ri], cy = dir > 0 ? y(c.l) : y(c.h); g.front.push(`<circle cx="${x(ri)}" cy="${cy}" r="10" fill="none" stroke="#ffffff" stroke-width="2"/>` + g.text(x(ri) - 14, dir > 0 ? Math.max(cy + 28, ky + 40) : Math.min(cy - 18, ky - 30), 14, "#ffffff", snr.rej ? "REJECTION" : "RETEST", `${g.bold} ${g.halo} text-anchor="end"`)); }
+    if (ri >= 0) { const c = candles[ri], cy = dir > 0 ? y(c.l) : y(c.h); let ry = dir > 0 ? Math.max(cy + 28, ky + 40) : Math.min(cy - 18, ky - 30); if (ch && x(ch.to) > x(ri) - 110 && Math.abs(y(ch.v) - (ry - 5)) < 24) ry = y(ch.v) + (dir > 0 ? 40 : -30); /* clear of the CHoCH line and its name */ g.front.push(`<circle cx="${x(ri)}" cy="${cy}" r="10" fill="none" stroke="#ffffff" stroke-width="2"/>` + g.text(x(ri) - 14, ry, 14, "#ffffff", snr.rej ? "REJECTION" : "RETEST", `${g.bold} ${g.halo} text-anchor="end"`)); }
+  }
+  // FVG box and CHoCH line, their names where no other text is
+  const textBox = (t) => { const m = t.match(/<text x="([\d.]+)" y="([\d.]+)" font-size="(\d+)"[^>]*>([^<]*)</); if (!m) return null; const w = m[4].length * m[3] * 0.72, X = +m[1] - (/anchor="end"/.test(t) ? w : /anchor="middle"/.test(t) ? w / 2 : 0); return [X, +m[2] - m[3], X + w, +m[2] + 4]; };
+  const label = (t, col, spots) => {
+    const busy = g.front.flatMap((f) => (f.match(/<text[^>]*>[^<]*</g) || []).map(textBox)).filter(Boolean), w = t.length * 14 * 0.72;
+    const free = ([a, b]) => a > 14 && a + w < xs && b > g.top + 14 && b < g.bottom - 4 && !busy.some((q) => a < q[2] + 4 && a + w > q[0] - 4 && b - 14 < q[3] && b + 4 > q[1]);
+    const [a, b] = spots.find(free) || spots[0];
+    g.front.push(g.text(+a.toFixed(1), +b.toFixed(1), 14, col, t, `${g.bold} ${g.halo}`));
+  };
+  if (fv) {
+    const a = x(fv.i - 1), t = y(fv.hi), b = y(fv.lo);
+    g.box(fv.lo, fv.hi, "#b388ff", { from: a, to: xs, op: 0.28 });
+    label("FVG", "#c9a6ff", [[a - 40, (t + b) / 2 + 5], [a + 4, b + 18], [a + 4, t - 7], [a - 40, b + 18], [a - 40, t - 7]]);
+  }
+  if (ch && g.inside(ch.v)) {
+    const a = x(ch.from), b = x(ch.to), v = y(ch.v), m = (a + b) / 2 - 25;
+    g.line(ch.v, "#ff9f43", { width: 2, dash: "7 5", from: a, to: b, tag: false });
+    label("CHoCH", "#ff9f43", dir > 0 ? [[m, v - 7], [m, v + 18], [a - 62, v + 5], [a - 25, v - 20], [m, v - 26]] : [[m, v + 18], [m, v - 7], [a - 62, v + 5], [a - 25, v + 32], [m, v + 36]]);
   }
   g.line(sl, K.dn, { name: "SL", dash: "8 5", from: xs });
   g.line(entry, "#ffffff", { name: `${dir > 0 ? "BUY" : "SELL"} ENTRY`, width: 2, from: xs, under: dir > 0 === sl > entry });
