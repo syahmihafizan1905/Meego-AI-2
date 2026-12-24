@@ -2167,13 +2167,19 @@ async function prices() {
 }
 async function bankInfo() {
   const cfg = await settings();
-  // one or more accounts: [{bank, name, acc}]
+  // one or more accounts: [{bank, name, acc, qr}], qr = the Telegram photo of that bank's own QR
   try {
     const b = cfg.pay_bank ? JSON.parse(cfg.pay_bank) : null;
     const list = (Array.isArray(b) ? b : b ? [b] : []).filter((x) => x && x.bank && x.name && x.acc);
+    if (cfg.pay_qr && list.length && !list.some((x) => x.qr)) list[0].qr = cfg.pay_qr; // the one QR saved before 24 Dec 2026 belongs to the first account (Bank Islam)
     return list.length ? list : null;
   } catch (_) { return null; }
 }
+async function saveBanks(list) {
+  await db.from("app_settings").upsert({ key: "pay_bank", value: JSON.stringify(list) });
+  await db.from("app_settings").delete().eq("key", "pay_qr"); // it is inside the list now
+}
+const accKey = (b) => digitsOf(b.acc).slice(0, 20); // short enough for a button
 async function adminIds() { return ((await db.from("telegram_users").select("chat_id").eq("is_admin", true)).data ?? []).map((r) => r.chat_id); }
 async function showPlans(chatId, intro) {
   const pr = await prices();
@@ -2185,13 +2191,13 @@ async function showPlans(chatId, intro) {
     `You get: ${off("Scalping") ? "" : "⚡ Scalping, "}${off("Intraday") ? "" : "📈 Intraday, "}${off("Swing") ? "" : "⭐ Swing, "}📰 News signals, 🧭 Direction, 🖼 Chart Scanner, 📊 History.`,
     ...(TRIAL.length ? [`🧪 Auto ${trialText} signals are being re-tested, so they're not included right now.`] : []),
     "",
-    "👇 Choose a plan. You'll get the QR and account number next:",
+    "👇 Choose a plan, then how you want to pay:",
   ];
   return send(chatId, lines.join("\n"), { reply_markup: { inline_keyboard: [TIERS.map((t) => ({ text: `${pr[t].days} days · RM${pr[t].rm}`, callback_data: `buy|${t}` }))] } });
 }
-// The payment message: the admin's DuitNow QR (/setqr) with the accounts and the steps under it (admin, 24 Dec 2026: "lepas tekan renew customer pilih plan, pastu baru send QR dan no account")
-async function sendPayInfo(chatId, a, tier, bank, payId) {
-  const pr = (await prices())[tier], qr = (await settings()).pay_qr || "", renew = !!a.rawTier && !a.admin;
+// The payment message: the admin's DuitNow QR (/setqr) with the accounts and the steps under it (admin, 24 Dec 2026: "lepas customer pilih plan, suruh pilih payment method, pastu bagi QR dan account tu"). One account only.
+async function sendPayInfo(chatId, a, tier, b, payId, many) {
+  const pr = (await prices())[tier], qr = b.qr || "", renew = !!a.rawTier && !a.admin;
   const base = renew && a.tier && a.end ? a.end : today();
   const text = [
     renew ? `💳 <b>RENEW YOUR MEEGO AI PLAN</b>` : `💳 <b>MEEGO AI · ${tier} PLAN</b>`,
@@ -2202,16 +2208,15 @@ async function sendPayInfo(chatId, a, tier, bank, payId) {
     `📅 Active until <b>${addDays(base, pr.days)}</b> if approved today`,
     ...(TRIAL.length ? [`🧪 Auto ${trialText} signals are being re-tested, so they're not included right now.`] : []),
     "",
-    qr ? "📲 <b>Scan the QR</b> above, or transfer to:" : bank.length > 1 ? "Transfer to <b>any one</b> of these accounts:" : "Transfer to:",
-    ...bank.flatMap((b, k) => [...(k ? [""] : []), `🏦 ${bank.length > 1 ? `${k + 1}. ` : ""}<b>${esc(b.bank)}</b>`, `👤 ${esc(b.name)}`, `🔢 <code>${esc(b.acc)}</code> (tap to copy)`]),
+    qr ? "📲 <b>Scan the QR</b> above, or transfer to:" : "Transfer to:",
+    `🏦 <b>${esc(b.bank)}</b>`, `👤 ${esc(b.name)}`, `🔢 <code>${esc(b.acc)}</code> (tap to copy)`,
     "",
     "✅ <b>What to do</b>",
     `1. Pay exactly <b>RM${pr.rm}</b>.`,
     "2. Send the <b>receipt screenshot</b> (or PDF) here.",
     "3. MEEGO AI checks it, then the admin turns on your plan.",
   ].join("\n");
-  const all = await prices(), others = TIERS.filter((t) => t !== tier).map((t) => ({ text: `${t} ${all[t].days} days · RM${all[t].rm}`, callback_data: `buy|${t}` }));
-  const extra = payId ? { reply_markup: { inline_keyboard: [others, [{ text: "✖ Cancel", callback_data: `pc|${payId}` }]] } } : {};
+  const extra = payId ? { reply_markup: { inline_keyboard: [...(many ? [[{ text: "🔄 Other payment method", callback_data: `pm|${payId}` }]] : []), [{ text: "✖ Cancel", callback_data: `pc|${payId}` }]] } } : {};
   if (qr) {
     const fits = text.replace(/<[^>]+>/g, "").length <= 1000; // Telegram's caption limit is 1024
     const r = await tg("sendPhoto", { chat_id: chatId, photo: qr, ...(fits ? { caption: text, parse_mode: "HTML", ...extra } : {}) });
@@ -2221,11 +2226,28 @@ async function sendPayInfo(chatId, a, tier, bank, payId) {
   }
   return send(chatId, text, extra);
 }
+// Step 2: which bank or e-wallet. payId null = the admin looking at the customer view.
+async function choosePayment(chatId, tier, bank, payId) {
+  const pr = (await prices())[tier];
+  const rows = bank.map((b) => [{ text: `${/go|wallet|tng/i.test(b.bank) ? "📱" : "🏦"} ${b.bank.slice(0, 40)}`, callback_data: payId ? `pm|${payId}|${accKey(b)}` : `set|pv|${accKey(b)}` }]);
+  if (payId) rows.push([{ text: "⬅️ Other plan", callback_data: "plans" }, { text: "✖ Cancel", callback_data: `pc|${payId}` }]);
+  return send(chatId, `💳 <b>MEEGO AI · ${tier} PLAN</b>\n📦 ${pr.days} days · 💰 <b>RM${pr.rm}</b>\n\n👇 <b>Choose your payment method:</b>`, { reply_markup: { inline_keyboard: rows } });
+}
+// The customer tapped a payment method: that account and its QR only
+async function pickPayment(chatId, a, id, key) {
+  const { data: pay } = await db.from("tg_payments").select("id,tier,status").eq("id", id).eq("chat_id", chatId).maybeSingle();
+  if (!pay || pay.status !== "waiting") return send(chatId, "That payment is already being handled. Tap 👤 My plan to choose a plan again.");
+  const bank = await bankInfo();
+  if (!bank) return send(chatId, "Online payment isn't ready yet. Please contact the admin.");
+  const b = key ? bank.find((x) => accKey(x) === key) : null;
+  await setState(chatId, `pay|${id}${b ? "|" + accKey(b) : ""}`);
+  return b ? sendPayInfo(chatId, a, pay.tier, b, id, bank.length > 1) : choosePayment(chatId, pay.tier, bank, id);
+}
 async function startPayment(chatId, tier, a) {
   if (!TIERS.includes(tier)) return;
   const bank = await bankInfo();
   if (!bank) {
-    for (const ad of await adminIds()) await send(ad, "⚠️ A customer tried to pay but the bank details aren't set. Add them here:", { reply_markup: { inline_keyboard: [[{ text: "➕ Add account", callback_data: "set|badd" }, { text: "➕ Add QR", callback_data: "set|qrnew" }]] } });
+    for (const ad of await adminIds()) await send(ad, "⚠️ A customer tried to pay but the bank details aren't set. Add them here:", { reply_markup: { inline_keyboard: [[{ text: "➕ Add account", callback_data: "set|badd" }], [{ text: "⚙️ Settings", callback_data: "set|home" }]] } });
     return send(chatId, "Online payment isn't ready yet. Please contact the admin.");
   }
   const pr = (await prices())[tier];
@@ -2238,23 +2260,25 @@ async function startPayment(chatId, tier, a) {
     id = data.id;
   }
   await setState(chatId, `pay|${id}`);
-  return sendPayInfo(chatId, a, tier, bank, id);
+  return bank.length > 1 ? choosePayment(chatId, tier, bank, id) : pickPayment(chatId, a, id, accKey(bank[0]));
 }
 async function cancelPayment(chatId, msgId, id) {
   const { data } = await db.from("tg_payments").update({ status: "cancelled", updated_at: new Date().toISOString() }).eq("id", id).eq("chat_id", chatId).eq("status", "waiting").select("id");
   await tg("editMessageReplyMarkup", { chat_id: chatId, message_id: msgId, reply_markup: { inline_keyboard: [] } });
   if (!data?.length) return send(chatId, "That payment is already being handled.");
-  if ((await getState(chatId))?.step === `pay|${id}`) await clearState(chatId);
+  if ((await getState(chatId))?.step?.startsWith(`pay|${id}`)) await clearState(chatId);
   return send(chatId, "Payment cancelled. Tap 👤 My plan whenever you want to renew.");
 }
-// Admin: /setqr, then the QR picture (or the picture with the caption /setqr)
-async function saveQr(chatId, a, msg) {
+// Admin: the QR picture for one account (chosen with a button in ⚙️ Settings > QR)
+async function saveQr(chatId, a, msg, key) {
   await clearState(chatId);
-  await db.from("app_settings").upsert({ key: "pay_qr", value: msg.photo[msg.photo.length - 1].file_id });
-  const bank = await bankInfo();
-  if (!bank) return send(chatId, "✅ QR saved. One more step: your bank account. Customers can't pay without it.", { reply_markup: { inline_keyboard: [[{ text: "➕ Add account", callback_data: "set|badd" }]] } });
-  await send(chatId, "✅ QR saved. This is what customers will see:");
-  return sendPayInfo(chatId, a, "Pro", bank, null);
+  const bank = (await bankInfo()) ?? [], b = bank.length === 1 && !key ? bank[0] : bank.find((x) => accKey(x) === key);
+  if (!b) return setQrPage(chatId, null, bank.length ? "Choose the bank first, then send its QR." : "");
+  b.qr = msg.photo[msg.photo.length - 1].file_id;
+  await saveBanks(bank);
+  await send(chatId, `✅ QR saved for <b>${esc(b.bank)}</b>. This is what customers see when they choose it:`);
+  await sendPayInfo(chatId, a, "Pro", b, null);
+  return setQrPage(chatId, null);
 }
 const normName = (v) => String(v || "").toUpperCase().replace(/[^A-Z ]/g, " ").replace(/\s+/g, " ").trim();
 const digitsOf = (v) => String(v || "").replace(/\D/g, "");
@@ -2304,7 +2328,8 @@ function receiptChecks(r, banks, pay, dup) {
     { ok: !dup, txt: dup ? "Used before: this receipt was already sent" : "Not used before" },
   ];
 }
-async function handleReceipt(chatId, a, msg, payId) {
+async function handleReceipt(chatId, a, msg, step) {
+  const [payId, method] = step.split("|");
   const { data: pay } = await db.from("tg_payments").select("*").eq("id", payId).maybeSingle();
   if (!pay || pay.status !== "waiting") { await clearState(chatId); return send(chatId, "That payment is already being handled. Tap /start to choose a plan again."); }
   let fileId, uniq, media, kind;
@@ -2350,6 +2375,7 @@ recipient = the person/account the money was SENT TO (not the sender). If it is 
   const caption = [
     `💳 <b>New payment</b> · ${who} (<code>${chatId}</code>)`,
     `Plan: <b>${esc(pay.tier)}</b> · RM${pay.amount} · ${pay.days} days`,
+    ...(method && bank.some((b) => accKey(b) === method) ? [`Method chosen: <b>${esc(bank.find((b) => accKey(b) === method).bank)}</b>`] : []),
     "",
     `🤖 MEEGO AI check: ${allOk ? "<b>details match</b>" : "<b>CHECK CAREFULLY</b>"}`,
     ...checks.map((c) => `${c.ok ? "✅" : "❌"} ${c.txt}`),
@@ -2645,6 +2671,7 @@ async function onCallback(q) {
   }
   if (kind === "plans") return showPlans(chatId); // Renew: choose a plan first, then the QR and account (admin, 24 Dec 2026)
   if (kind === "buy") return startPayment(chatId, x, a);
+  if (kind === "pm") return pickPayment(chatId, a, x, y);
   if (kind === "pc") return cancelPayment(chatId, msgId, x);
   if (!a.admin) return;
   if (kind === "set" && x === "annsend") {
@@ -2698,8 +2725,9 @@ async function cmdAdmin(chatId, a, text) {
     const body = text.replace(/^\/(setbank|addbank)(@\S+)?\s*/i, "");
     const [bank, name, acc] = body.split("|").map((x) => x.trim());
     if (!bank || !name || !acc || digitsOf(acc).length < 6) return send(chatId, `Format: <code>${cmd} Bank name | Account holder name | Account number</code>\nExample: <code>${cmd} Maybank | YOUR FULL NAME | 1234 5678 9012</code>\n\n/setbank replaces all accounts · /addbank adds another one`);
-    const list = cmd === "/addbank" ? [...((await bankInfo()) ?? []).filter((b) => digitsOf(b.acc) !== digitsOf(acc)), { bank, name, acc }] : [{ bank, name, acc }];
-    await db.from("app_settings").upsert({ key: "pay_bank", value: JSON.stringify(list) });
+    const had = (await bankInfo()) ?? [], same = had.find((b) => digitsOf(b.acc) === digitsOf(acc)), one = { bank, name, acc, ...(same?.qr ? { qr: same.qr } : {}) };
+    const list = cmd === "/addbank" ? (same ? had.map((b) => (b === same ? one : b)) : [...had, one]) : [one];
+    await saveBanks(list);
     return send(chatId, `✅ Saved. Customers will see ${list.length > 1 ? `${list.length} accounts` : "this account"}:\n${list.map((b, i) => `\n🏦 ${list.length > 1 ? `${i + 1}. ` : ""}<b>${esc(b.bank)}</b>\n👤 ${esc(b.name)}\n🔢 <code>${esc(b.acc)}</code>`).join("\n")}\n\nMEEGO AI checks every receipt against these names and account numbers.`);
   }
   if (cmd === "/setprice") {
@@ -2744,7 +2772,7 @@ async function cmdAdmin(chatId, a, text) {
       "<b>Payments</b>",
       "<code>/setbank Bank | Account holder name | Account number</code> where customers transfer (replaces all)",
       "<code>/addbank Bank | Account holder name | Account number</code> add another account",
-      "<code>/setqr</code> then send your DuitNow QR photo: shown after a customer chooses a plan",
+      "<code>/setqr</code> add or change the QR of each bank: shown when a customer chooses that payment method",
       "<code>/setprice Pro 35 14</code> change a plan's price (RM) and days",
       "<code>/payments</code> latest payments. New receipts come to you with ✅ Approve / ❌ Reject.",
       "",
@@ -3531,7 +3559,7 @@ THE SERVICE
 - __STATUS__
 - Signal messages: Entry, entry zone, TP1, TP2, TP3 and SL. Close 1/3 at each TP; after TP1 the SL goes to entry, so the rest should close around break-even at worst; after TP2 it goes to TP1. "Running pips" is the profit now, "Floating pips" a loss now.
 - Labels on some signals: AI Confidence = how often similar setups reached TP1 in past data, not a promise. Quality Setup A+ (best) to D comes from the same past data. Expected Move = how far similar trades usually went before the SL. Zone strength STRONGEST / STRONG / WEAK is about the zone only.
-- Plans: Basic, Pro and Ultimate have the SAME access; only the number of days and the price differ, see PRICES. Days left are kept when a member renews or changes plan. Renew: 👤 My plan > Renew > choose a plan; the bot sends the QR and account number; pay the exact amount, send the receipt here, the admin approves. Never give a bank account number yourself.
+- Plans: Basic, Pro and Ultimate have the SAME access; only the number of days and the price differ, see PRICES. Days left are kept when a member renews or changes plan. Renew: 👤 My plan > Renew > choose a plan > choose the payment method; the bot sends that QR and account number; pay the exact amount, send the receipt here, the admin approves. Never give a bank account number yourself.
 
 MT5 EA (button 🤖 MT5 EA sends the file and the member's own key)
 1. Save the file. MT5: File > Open Data Folder > MQL5 > Experts, put it there. Navigator: right-click Expert Advisors > Refresh.
@@ -3624,7 +3652,7 @@ async function setHome(chatId, msgId) {
     "",
     `💰 ${TIERS.map((t) => `${t} RM${pr[t].rm} / ${pr[t].days} days`).join(" · ")}`,
     `🏦 ${bank ? `${bank.length} account${bank.length > 1 ? "s" : ""} saved` : "⚠️ No account yet, customers can't pay"}`,
-    `📲 ${cfg.pay_qr ? "QR saved" : "No QR yet"}`,
+    `📲 QR: ${(bank ?? []).filter((b) => b.qr).length} of ${(bank ?? []).length} accounts`,
     "",
     "Tap what you want to change:",
   ].join("\n"), [
@@ -3637,11 +3665,17 @@ async function setHome(chatId, msgId) {
 }
 async function setBankPage(chatId, msgId) {
   const bank = (await bankInfo()) ?? [];
-  return setPage(chatId, msgId, ["🏦 <b>BANK ACCOUNT</b>", "", ...(bank.length ? bank.map((b, i) => `${i + 1}. <b>${esc(b.bank)}</b>\n👤 ${esc(b.name)}\n🔢 <code>${esc(b.acc)}</code>\n`) : ["No account yet. Customers can't pay until you add one."])].join("\n"), [
-    [{ text: "➕ Add account", callback_data: "set|badd" }],
+  return setPage(chatId, msgId, ["🏦 <b>BANK ACCOUNT</b>", "", ...(bank.length ? bank.map((b, i) => `${i + 1}. <b>${esc(b.bank)}</b>${b.qr ? " · QR ✅" : " · no QR"}\n👤 ${esc(b.name)}\n🔢 <code>${esc(b.acc)}</code>\n`) : ["No account yet. Customers can't pay until you add one."])].join("\n"), [
+    [{ text: "➕ Add account", callback_data: "set|badd" }, { text: "📲 QR", callback_data: "set|qr" }],
     ...bank.map((b) => [{ text: `🗑 Remove ${b.bank.slice(0, 20)} …${digitsOf(b.acc).slice(-4)}`, callback_data: `set|bdel|${digitsOf(b.acc).slice(0, 30)}` }]),
     SET_BACK,
   ]);
+}
+async function setQrPage(chatId, msgId, note) {
+  const bank = (await bankInfo()) ?? [];
+  if (!bank.length) return setPage(chatId, msgId, "📲 <b>QR</b>\n\nAdd your bank account first, then its QR.", [[{ text: "➕ Add account", callback_data: "set|badd" }], SET_BACK]);
+  return setPage(chatId, msgId, `📲 <b>QR FOR EACH BANK</b>\n\n${note ? note + "\n\n" : ""}${bank.map((b) => `${b.qr ? "✅" : "⚠️"} ${esc(b.bank)}${b.qr ? "" : " · no QR yet, customers see the account number only"}`).join("\n")}\n\nTap a bank to add or change its QR:`, [
+    ...bank.map((b) => [{ text: `${b.qr ? "✅" : "➕"} ${b.bank.slice(0, 40)}`, callback_data: `set|qrof|${accKey(b)}` }]), SET_BACK]);
 }
 async function setTap(chatId, a, msgId, what, val) {
   await clearState(chatId); // a new tap ends whatever the bot was waiting for ("ann send" reads its text before this, see onCallback)
@@ -3668,30 +3702,28 @@ async function setTap(chatId, a, msgId, what, val) {
   }
   if (what === "bdok") {
     const left = ((await bankInfo()) ?? []).filter((x) => digitsOf(x.acc).slice(0, 30) !== val);
-    await db.from("app_settings").upsert({ key: "pay_bank", value: JSON.stringify(left) });
+    await saveBanks(left);
     return setBankPage(chatId, msgId);
   }
-  if (what === "qr") {
-    const qr = (await settings()).pay_qr;
-    const rows = [[{ text: qr ? "🔄 Change QR" : "➕ Add QR", callback_data: "set|qrnew" }, ...(qr ? [{ text: "🗑 Remove QR", callback_data: "set|qrdel" }] : [])], SET_BACK];
-    if (qr) {
-      const r = await tg("sendPhoto", { chat_id: chatId, photo: qr, caption: "📲 Your QR now", reply_markup: { inline_keyboard: rows } });
-      if (r.ok) return r;
+  if (what === "qr") return setQrPage(chatId, msgId);
+  if (what === "qrof" || what === "qrnew" || what === "qrdel" || what === "pv") {
+    const bank = (await bankInfo()) ?? [], b = bank.find((x) => accKey(x) === val);
+    if (!b) return setQrPage(chatId, msgId);
+    if (what === "pv") return sendPayInfo(chatId, a, "Pro", b, null);
+    if (what === "qrdel") { delete b.qr; await saveBanks(bank); return setQrPage(chatId, null, `🗑 QR removed for <b>${esc(b.bank)}</b>.`); }
+    if (what === "qrof" && b.qr) {
+      const rows = [[{ text: "🔄 Change QR", callback_data: `set|qrnew|${val}` }, { text: "🗑 Remove QR", callback_data: `set|qrdel|${val}` }], [{ text: "⬅️ All banks", callback_data: "set|qr" }]];
+      const r = await tg("sendPhoto", { chat_id: chatId, photo: b.qr, caption: `📲 QR now for ${b.bank}`, reply_markup: { inline_keyboard: rows } });
+      return r.ok ? r : send(chatId, "Telegram couldn't show this QR. Please send it again.", { reply_markup: { inline_keyboard: rows } });
     }
-    return setPage(chatId, msgId, qr ? "📲 A QR is saved, but Telegram couldn't show it. Please send it again." : "📲 <b>QR</b>\n\nNo QR yet. Customers see the account number only.", rows);
-  }
-  if (what === "qrnew") {
-    await setState(chatId, "setqr");
-    return send(chatId, "📲 Send your <b>DuitNow QR</b> here as a <b>photo</b> (not as a file).", SET_CANCEL);
-  }
-  if (what === "qrdel") {
-    await db.from("app_settings").delete().eq("key", "pay_qr");
-    return send(chatId, "🗑 QR removed. Customers see the account number only.", { reply_markup: { inline_keyboard: [SET_BACK] } });
+    await setState(chatId, `setqr|${val}`);
+    return send(chatId, `📲 Send the QR for <b>${esc(b.bank)}</b> here as a <b>photo</b> (not as a file).`, SET_CANCEL);
   }
   if (what === "view") {
     const bank = await bankInfo();
     await showPlans(chatId, "👀 <b>What customers see</b>\n\n💳 <b>MEEGO AI plans</b>");
-    return bank ? sendPayInfo(chatId, a, "Pro", bank, null) : send(chatId, "⚠️ After they choose a plan they see \"Online payment isn't ready yet\", because there is no bank account.", { reply_markup: { inline_keyboard: [[{ text: "➕ Add account", callback_data: "set|badd" }], SET_BACK] } });
+    if (bank) return bank.length > 1 ? choosePayment(chatId, "Pro", bank, null) : sendPayInfo(chatId, a, "Pro", bank[0], null);
+    return send(chatId, "⚠️ After they choose a plan they see \"Online payment isn't ready yet\", because there is no bank account.", { reply_markup: { inline_keyboard: [[{ text: "➕ Add account", callback_data: "set|badd" }], SET_BACK] } });
   }
   if (what === "sw" && SWITCHES[val]) {
     const sw = SWITCHES[val], now = sw.on(await settings());
@@ -3763,12 +3795,9 @@ async function onMessage(msg) {
     const button = ADMIN_MENU.keyboard.flat().some((k) => k.text === text) || text.startsWith("/");
     if (/^set\|(price|bank|ann)\|/.test(st?.step || "") && text && !button && Date.now() - new Date(st.updated_at).getTime() < 30 * 60000) return setTyped(chatId, a, st.step, text);
     if (/^\/settings?\b/.test(t) || (!ask && /^\W*settings?$/.test(t))) { await clearState(chatId); return setHome(chatId, null); }
-    if (msg.photo?.length && (/^\/setqr\b/i.test(String(msg.caption || "").trim()) || (st?.step === "setqr" && Date.now() - new Date(st.updated_at).getTime() < 30 * 60000))) return saveQr(chatId, a, msg);
-    if (/^\/setqr\b/.test(t)) {
-      if (/\boff\b/.test(t)) { await clearState(chatId); await db.from("app_settings").delete().eq("key", "pay_qr"); return send(chatId, "QR removed. Customers see the account number only."); }
-      await setState(chatId, "setqr");
-      return send(chatId, "📲 Now send your <b>DuitNow QR</b> here as a <b>photo</b> (not as a file).\n\n<code>/setqr off</code> removes it.");
-    }
+    const qrStep = st?.step?.startsWith("setqr|") && Date.now() - new Date(st.updated_at).getTime() < 30 * 60000;
+    if (msg.photo?.length && (qrStep || /^\/setqr\b/i.test(String(msg.caption || "").trim()))) return saveQr(chatId, a, msg, qrStep ? st.step.slice(6) : "");
+    if (/^\/setqr\b/.test(t)) { await clearState(chatId); return setQrPage(chatId, null); }
     if (!ask && t.includes("add customer")) {
       await setState(chatId, "add");
       return send(chatId, "Send the customer's Telegram <b>username</b> (for example <code>@ali</code>).\n\nNo username? Ask them to press START in this bot and send you the MEEGO ID it shows, then paste that number here.");
