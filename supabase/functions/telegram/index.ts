@@ -196,6 +196,7 @@ function signalText(s, title, live) {
   const lg = lotGuide(s);
   if (lg) lines.push(lg);
   if (s.zq) lines.push(`Zone strength: ${ZQ_ICON[s.zq] || ""} <b>${s.zq}</b>`);
+  if (s.setup === "STR") lines.push("⏳ Big targets: this trade can run from a few days up to 3 weeks. Overnight swap fees may apply.");
   if (s.setup === "PAT" && s.pattern) lines.push(`📐 Pattern: <b>${esc(s.pattern)}</b>${s.ptf ? " " + MTF(s.ptf) : ""}`);
   if (s.beta && (!s.status || s.status === "running")) lines.push(BETA_LINE);
   if (s.setup === "PAT") lines.push(PAT_CHECK); // chart pattern signals (admin, 24 Dec 2026)
@@ -533,14 +534,18 @@ async function cmdStrategy(chatId) {
     "• Entry = candle terakhir tutup menjauhi level. SL di belakang level / wick retest.",
     `• ⚡ Scalping: ${tfs("Scalping")}, SL ${k("Scalping").min}–${k("Scalping").max} pips · backtest dengan FVG: M5 +5.5R`,
     `• 📈 Intraday: ${tfs("Intraday")}, SL ${k("Intraday").min}–${k("Intraday").max} pips · backtest dengan FVG: M15 +11.1R, H1 +1R`,
-    `• ⭐ Swing: ${tfs("Swing")}, SL ${k("Swing").min}–${k("Swing").max} pips (D1 sampai 1500), FVG tak wajib · Breakout M3 ditutup.`,
+    "• ⭐ Swing: DITUTUP 25 Dis (15 tahun data: rugi) · Breakout M3 ditutup.",
     "• Satu breakout = satu signal sahaja (Scalping dulu, lepas tu Intraday).",
     "",
     "<b>7. SNR rejection (reject support → BUY, reject resistance → SELL)</b>",
     "• Level dah dihormat 2+ kali. Harga datang balik, tak tutup tembus, candle pin bar / engulfing → entry. SL belakang wick.",
-    "• Setiap timeframe sendiri: Scalping M5 atau M3, Swing D1 atau H4.",
-    "• Status: Scalping ON · Intraday DITUTUP 25 Dis (backtest rugi) · Swing ON.",
+    "• Setiap timeframe sendiri: Scalping M5 atau M3.",
+    "• Status: Scalping ON · Intraday DITUTUP 25 Dis (backtest rugi) · Swing DITUTUP 25 Dis.",
     "• Untuk 6 dan 7: support mesti ada bentuk V, resistance bentuk A, dan mesti ada <b>FVG</b> yang belum diisi dekat dengan entry (Scalping &amp; Intraday).",
+    "",
+    "<b>8. 💎 Strong Swing (Continuation)</b> · kau sahaja, ujian",
+    "• W1 = arah. D1 tengah pullback lawan W1 dan sentuh zone D1. H4 CHoCH atau BOS + FVG → entry.",
+    "• TP 800 / 1,150 / 1,500 pips, SL 50–800 pips, paling lama 3 minggu. Jarang: 2–3 kali setahun.",
     "",
     "<b>🎯 TP &amp; pengurusan</b>",
     "• ⚡ Scalping: TP1 50–100, TP2 100–200, TP3 200–500 pips.",
@@ -2016,6 +2021,7 @@ function sndCandles(sym, m1, m15, h1) {
   by[30] = done(group(by[15], 30), 30); // Zone King zones (M30 from the M15 candles)
   const hAll = done(h1.slice(0, -1), 60).concat(H1.filter((x) => !h1.slice(0, -1).some((y) => y.t === x.t))), sh = 2 * 3600000;
   by[1440] = group(hAll.map((x) => ({ ...x, t: x.t + sh })), 1440).map((x) => ({ ...x, t: x.t - sh })).slice(0, -1); // the running day is not finished
+  by.H4S = done(groupShift(hAll, 240, sh), 240); // H4 candles of the gold session (22:00 UTC start), all of them: Strong Swing
   return (min) => by[min];
 }
 // S&D alerts before the signal (admin, 3 Dec 2026), for zones that pass the smc rules (fresh, not against a strong trend, not traded,
@@ -2278,6 +2284,7 @@ const SNRP = {
   Swing: [{ lt: 1440, bt: 1440, max: 1500, life: 240 }, { lt: 240, bt: 240 }],
 };
 async function snrScan(sym, G, all, kind) {
+  if (kind === "Swing" && !SNR_SWING) return;
   const k = SNRK[kind], mine = all.filter((s) => s.setup === "SNR" && s.kind === kind && s.sym === sym && !s.test);
   if (mine.filter((s) => s.status === "running").length >= k.open) return;
   if (Date.now() - Math.max(0, ...mine.map((s) => s.closedAt || s.time)) < k.cool * 3600000) return;
@@ -2349,7 +2356,8 @@ function snrBounce(H, M, used, k) {
 // Backtest (MT5 gold, 3 pips spread, the kind's own TPs): Scalping M5|M3 (room 1.5) 2 months 105 trades TP1 46% +1014 pips;
 // Swing H4 17 months 13 trades TP1 46% +485 pips (D1 never fired; room / 3 touches / trend filters were worse);
 // Intraday H1|M15 6 months 60 trades TP1 22% -2036 pips (every filter and 1R/2R/3R TPs still lost) -> was OFF; the admin turned it on.
-const REJ_ON = { Scalping: true, Intraday: false, Swing: true }; // Intraday closed by the admin on 25 Dec 2026: M15 -3.7R, H1 0R even with the FVG rule (it was on since 3 Dec 2026)
+const SNR_SWING = false; // SNR Breakout + Rejection Swing closed by the admin on 25 Dec 2026 ("Ganti dengan B"): 15 years of MT5 gold 172 trades about -26R, all four losing
+const REJ_ON = { Scalping: true, Intraday: false, Swing: SNR_SWING }; // Intraday closed by the admin on 25 Dec 2026: M15 -3.7R, H1 0R even with the FVG rule (it was on since 3 Dec 2026)
 // Strong level with liquidity (admin, 24 Dec 2026): react = the biggest move away from one of its touches (ATR), sweep = candles that wicked through it and closed back.
 // MT5 gold, now -> with the rule: M5 12 months 331 trades +851 pips -> react 3: 211 +1384 (both halves up); M3 10 months -937 -> sweep 1: -796;
 // H1 2 years 64 +187 -> react 2: 59 +344; M15 12 months 92 -1972 -> sweep 2: 80 -1377 (still losing); H4 28 months 48 -2161 -> react 3: 25 TP1 40% +1443.
@@ -2380,6 +2388,97 @@ async function rejScan(sym, G, all, kind) {
   Object.assign(s, tpPlan(sym, s.dir, s.entry, s.sl, kind === "Swing" ? SWING_TP : kind === "Intraday" ? INTRADAY_TP : TP_PLAN));
   Object.assign(s, rateSetup(G, s, "REJ", kind, kk.bt));
   await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, ...s, status: "running", auto: true, ...autoTag(kind), time: Date.now(), src: srcNow(), closedAt: null } });
+}
+/* ---------- Strong Swing, continuation (gold W1 -> D1 -> H4), admin-only trial ---------- */
+// Admin, 25 Dec 2026: the "Strong Swing" (800-1,500 pips) of his four Swing types, entry type B. It replaced the Swing SNR setups.
+//   W1 structure = the direction; D1 structure is against it (a pullback) and price touched a D1 zone (2+ equal swings, S&D base or open FVG);
+//   then an H4 candle closes through the last H4 swing (CHoCH or BOS) with an FVG behind it -> market entry. SL beyond the H4 swing + 0.25 ATR.
+// MT5 gold 2013-2026, 3 pips spread: 31 trades, TP1 32%, +22.9R, about +16R after 5 pips a night swap; other H4 candle borders +16 to +20R.
+//   Only 2-3 trades a year, and this version was picked after seeing 9 of them, so expect less. Reversal against W1: 29 trades +1R, not used.
+const STRONG = { on: true, trial: true, tp: [800, 1150, 1500], min: 50, life: 504, win: 12, look: 200, buf: 0.25 };
+function wAtr(c) {
+  const o = [];
+  let a = 0;
+  c.forEach((x, i) => { const r = i ? Math.max(x.h, c[i - 1].c) - Math.min(x.l, c[i - 1].c) : x.h - x.l; a = i < 14 ? (a * i + r) / (i + 1) : (a * 13 + r) / 14; o.push(a); });
+  return o;
+}
+// Structure after the last candle: trend, and what that candle did ([dir, "C" CHoCH | "B" BOS] or null). Same rule as chartStructure.
+function structNow(c, k = 3) {
+  let trend = 0, H = null, L = null, ev = null;
+  for (let i = k; i < c.length; i++) {
+    const j = i - k;
+    if (j >= k) {
+      const w = c.slice(j - k, i + 1);
+      if (w.every((x) => x.h <= c[j].h)) H = c[j].h;
+      if (w.every((x) => x.l >= c[j].l)) L = c[j].l;
+    }
+    ev = null;
+    if (H !== null && c[i].c > H) { ev = [1, trend < 0 ? "C" : "B"]; trend = 1; H = null; }
+    else if (L !== null && c[i].c < L) { ev = [-1, trend > 0 ? "C" : "B"]; trend = -1; L = null; }
+  }
+  return { trend, ev };
+}
+function strongZones(c) {
+  const n = c.length - 1, A = wAtr(c), a = A[n], f = Math.max(3, n - STRONG.look), P = [], out = [];
+  for (let i = f; i <= n - 3; i++) {
+    const w = c.slice(i - 3, i + 4);
+    if (w.every((x) => x.h <= c[i].h)) P.push(c[i].h);
+    if (w.every((x) => x.l >= c[i].l)) P.push(c[i].l);
+  }
+  P.sort((x, y) => x - y);
+  for (let i = 0; i < P.length; ) {
+    let j = i;
+    while (j + 1 < P.length && P[j + 1] - P[i] <= 0.35 * a) j++;
+    if (j > i) { const v = P.slice(i, j + 1).reduce((t, x) => t + x, 0) / (j - i + 1); out.push({ y: "SNR", d: 0, lo: v - 0.25 * a, hi: v + 0.25 * a }); }
+    i = j + 1;
+  }
+  for (let i = f + 1; i < n; i++) {
+    const d = c[i].c > c[i].o ? 1 : -1, b = c[i - 1], x = c[i + 1];
+    if ((c[i].c - c[i].o) * d < A[i] * 1.2) continue;
+    if ((b.c - b.o) * d <= 0 && b.h - b.l < 1.5 * a && !c.slice(i + 1).some((q) => (d > 0 ? q.c < b.l : q.c > b.h))) out.push({ y: "S&D", d, lo: b.l, hi: b.h });
+    const near = d > 0 ? b.h : b.l, far = d > 0 ? x.l : x.h;
+    if ((far - near) * d >= 0.25 * a && !c.slice(i + 2).some((q) => (d > 0 ? q.l <= near : q.h >= near))) out.push({ y: "FVG", d, lo: Math.min(near, far), hi: Math.max(near, far) });
+  }
+  return out;
+}
+// The H4 half: cheap, so D1 and W1 are only loaded when it passes
+function strongH4(H) {
+  const n = H.length - 1, ev = H.length > 100 ? structNow(H).ev : null;
+  if (!ev) return null;
+  const d = ev[0], a = wAtr(H)[n];
+  let w = n, fvg = null;
+  for (let j = n - STRONG.win; j <= n; j++) if (d > 0 ? H[j].l < H[w].l : H[j].h > H[w].h) w = j;
+  for (let j = Math.max(w, n - STRONG.win) + 1; j < n; j++) {
+    const near = d > 0 ? H[j - 1].h : H[j - 1].l, far = d > 0 ? H[j + 1].l : H[j + 1].h;
+    if ((far - near) * d >= 0.15 * a && (H[j].c - H[j].o) * d > 0) fvg = { t: H[j - 1].t, lo: Math.min(near, far), hi: Math.max(near, far) };
+  }
+  if (!fvg) return null;
+  const ext = d > 0 ? H[w].l : H[w].h;
+  return { dir: d, ev: ev[1], ext, a, fvg, entry: H[n].c, sl: ext - d * STRONG.buf * a, key: "STR" + H[n].t };
+}
+function strongBig(b, D, W) {
+  if (!D || !W || D.length < 60 || W.length < 20 || structNow(W).trend !== b.dir || structNow(D).trend !== -b.dir) return null;
+  const { dir: d, ext, a, entry: e } = b;
+  return strongZones(D).find((z) => (!z.d || z.d === d) && (d > 0 ? ext <= z.hi && ext >= z.lo - 0.5 * a && e > z.hi : ext >= z.lo && ext <= z.hi + 0.5 * a && e < z.lo)) || null;
+}
+async function strongScan(sym, G, all) {
+  if (!STRONG.on) return;
+  const H = G("H4S"), mine = all.filter((s) => s.setup === "STR" && s.sym === sym && !s.test);
+  if (!H?.length || mine.some((s) => s.status === "running")) return;
+  const end = H[H.length - 1].t + 240 * 60000;
+  if ((G(60) || []).some((x) => x.t >= end)) return; // only in the hour after the H4 candle closed (a Friday close: when gold opens again)
+  const b = strongH4(H);
+  if (!b || mine.some((s) => s.zkey === b.key)) return;
+  const big = await patternBig(), z = strongBig(b, big[1440], big[10080]);
+  if (!z) return;
+  const up = b.dir > 0, d = digits(sym), s = { dir: b.dir, entry: b.entry, sl: b.sl, zkey: b.key, order: "instant", setup: "STR", life: STRONG.life, ptf: 240, dz: [Number(z.lo.toFixed(d)), Number(z.hi.toFixed(d))], fvg: b.fvg,
+    note: `🤖 MEEGO AI · Strong Swing · W1 ${up ? "up" : "down"}trend · D1 pullback to ${z.y} ${z.lo.toFixed(2)}-${z.hi.toFixed(2)} → H4 ${b.ev === "C" ? "CHoCH" : "BOS"} + FVG` };
+  if (!(await reprice(s, sym))) return;
+  const rp = Math.abs(s.entry - s.sl) / pip(sym);
+  if (rp < STRONG.min || rp > STRONG.tp[0]) return;
+  for (const f of ["entry", "sl"]) s[f] = Number(s[f].toFixed(d));
+  Object.assign(s, tpPlan(sym, s.dir, s.entry, s.sl, STRONG.tp.map((p) => [0, p, p])));
+  await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind: "Swing", sym, ...s, status: "running", auto: true, ...(STRONG.trial ? { trial: true } : autoTag("Swing")), time: Date.now(), src: srcNow(), closedAt: null } });
 }
 /* ---------- Zone King + compression (gold M30), admin-only trial ---------- */
 // From the CMS / Mansor Sapari video "Rahsia Sharp Entry dalam Zone King" (2 Dec 2026):
@@ -2628,6 +2727,7 @@ async function autoScan() {
     }
     if (snd) for (const kind of [...(SWING_ON ? ["Swing"] : []), "Scalping", "Intraday"]) await snrScan(sym, sndG, all, kind).catch((e) => console.error("SNR breakout failed", kind, e));
     if (snd) for (const kind of [...(SWING_ON ? ["Swing"] : []), "Scalping", "Intraday"]) await rejScan(sym, sndG, all, kind).catch((e) => console.error("SNR rejection failed", kind, e));
+    if (snd && SWING_ON) await strongScan(sym, sndG, all).catch((e) => console.error("Strong Swing failed", e));
     if (snd && KING_ON) await kingScan(sym, sndG, all).catch((e) => console.error("Zone King failed", e));
     if (snd) for (const st of CONT_ON ? ["QM", "CONT"] : ["QM"]) await cqScan(sym, sndG, all, st).catch((e) => console.error(st + " failed", e));
     if (snd && /^XAU/.test(sym)) await patternScan(sndG, all).catch((e) => console.error("chart patterns failed", e));
@@ -3641,16 +3741,16 @@ function resvgFonts() {
   return resvgReady;
 }
 async function signalChart(s) {
-  const tf = s.kind === "Swing" ? "1h" : "15min", min = tf === "1h" ? 60 : 15;
-  const list = (await candles(s.sym, tf)).filter((x) => x.t <= s.time).slice(-CHART_N);
+  const tf = s.kind === "Swing" ? "1h" : "15min", h4 = s.setup === "STR", min = h4 ? 240 : tf === "1h" ? 60 : 15, raw = (await candles(s.sym, tf)).filter((x) => x.t <= s.time);
+  const list = (h4 ? groupShift(raw, 240, 2 * 3600000) : raw).slice(-CHART_N);
   if (list.length < 20) return null;
   const word = s.dir > 0 ? "BUY" : "SELL", my = new Date(s.time + 8 * 3600000), zt = Number((String(s.zkey || "").match(/^Z(\d{13})/) || [])[1] || 0);
   const why = String(s.note || "").replace(/^🤖 MEEGO AI · /, "").replace(/^(Demand|Supply) zone \S+ [\d.]+ - [\d.]+ · /, "");
-  const label = s.test ? "EA TEST" : s.setup === "SNR" ? "SNR " + s.kind.toUpperCase() : s.setup === "REJ" ? "REJECTION " + s.kind.toUpperCase() : s.setup === "BRK8" ? "8 AM BREAK" : s.setup === "KING" ? "ZONE KING" : s.setup === "QM" ? "QM REVERSAL" : s.setup === "CONT" ? "CONTINUATION" : s.setup === "PAT" ? String(s.pattern || "PATTERN") : s.nine ? "9:59 AM SETUP" : s.news === "pre" ? "NEWS" : s.news === "recovery" ? "RECOVERY" : s.news === "ai" ? "AI NEWS" : s.news === "after" ? "NEWS BREAKOUT" : (s.zq ? "S&D " : "") + s.kind.toUpperCase();
+  const label = s.test ? "EA TEST" : h4 ? "STRONG SWING" : s.setup === "SNR" ? "SNR " + s.kind.toUpperCase() : s.setup === "REJ" ? "REJECTION " + s.kind.toUpperCase() : s.setup === "BRK8" ? "8 AM BREAK" : s.setup === "KING" ? "ZONE KING" : s.setup === "QM" ? "QM REVERSAL" : s.setup === "CONT" ? "CONTINUATION" : s.setup === "PAT" ? String(s.pattern || "PATTERN") : s.nine ? "9:59 AM SETUP" : s.news === "pre" ? "NEWS" : s.news === "recovery" ? "RECOVERY" : s.news === "ai" ? "AI NEWS" : s.news === "after" ? "NEWS BREAKOUT" : (s.zq ? "S&D " : "") + s.kind.toUpperCase();
   const opts = {
-    candles: list, dir: s.dir, entry: s.entry, sl: s.sl0 ?? s.sl, tps: s.tps || [s.tp], zone: Array.isArray(s.zone) && s.setup !== "SNR" && s.setup !== "REJ" ? s.zone : null, zoneFrom: zt, tf: min, digits: digits(s.sym), zq: s.zq, mss: s.mss, fvg: s.fvg,
+    candles: list, dir: s.dir, entry: s.entry, sl: s.sl0 ?? s.sl, tps: s.tps || [s.tp], zone: h4 ? s.dz : Array.isArray(s.zone) && s.setup !== "SNR" && s.setup !== "REJ" ? s.zone : null, zoneFrom: zt, tf: min, digits: digits(s.sym), zq: s.zq, mss: s.mss, fvg: s.fvg,
     snr: ((s.setup === "SNR" || s.setup === "REJ") && Array.isArray(s.zone)) || (s.setup === "CONT" && s.bt && s.level) ? { key: s.level ?? (s.zone[0] + s.zone[1]) / 2, va: s.va, zone: s.zone, bt: s.bt, rt: s.rt, from: s.lvFrom, rej: s.setup === "REJ" } : null,
-    title: `${label} ${word} ${s.sym}`, sub: `${min === 60 ? "H1" : "M15"} · ${my.toISOString().slice(0, 10).split("-").reverse().join("/")} ${my.toISOString().slice(11, 16)} MYT${why ? " · " + why.slice(0, 90) : ""}`,
+    title: `${label} ${word} ${s.sym}`, sub: `${h4 ? "H4" : min === 60 ? "H1" : "M15"} · ${my.toISOString().slice(0, 10).split("-").reverse().join("/")} ${my.toISOString().slice(11, 16)} MYT${why ? " · " + why.slice(0, 90) : ""}`,
   };
   const svg = chartSvg(opts);
   const fontBuffers = await resvgFonts();
@@ -4090,7 +4190,7 @@ async function audience(kind, trial = false) {
 async function broadcast(chats, text) {
   for (const c of chats) { await send(c, text); await new Promise((r) => setTimeout(r, 60)); }
 }
-const setupOf = (s) => s.setup === "SNR" ? "SNR BREAKOUT" : s.setup === "REJ" ? "SNR REJECTION" : s.setup === "QM" ? "QM REVERSAL" : s.setup === "CONT" ? "CONTINUATION" : s.setup === "PAT" ? "CHART PATTERN"
+const setupOf = (s) => s.setup === "STR" ? "STRONG SWING" : s.setup === "SNR" ? "SNR BREAKOUT" : s.setup === "REJ" ? "SNR REJECTION" : s.setup === "QM" ? "QM REVERSAL" : s.setup === "CONT" ? "CONTINUATION" : s.setup === "PAT" ? "CHART PATTERN"
   : s.setup === "BRK8" ? "8 AM BREAK" : s.setup === "KING" ? "ZONE KING" : s.nine ? "9:59 AM" : s.news === "ai" ? "AI NEWS" : s.news ? "NEWS" : /^Z\d/.test(String(s.zkey || "")) ? "S&amp;D" : "";
 async function onDbEvent(ev) {
   if (ev.event === "signals") {
@@ -4099,7 +4199,7 @@ async function onDbEvent(ev) {
     const chats = await audience(s.kind, !!s.trial);
     if (ev.op === "INSERT" && s.status === "running") {
       const sig = { id: ev.record.id, ...s };
-      const title = s.kind === "SOP" ? `🧪 PR SOP ${s.wait ? "· WAIT (EA waits)" : "· ENTRY NOW"}` : s.test ? "🧪 EA TEST (not a real setup)" : s.setup === "SNR" && s.trial ? `🧪 SNR BREAKOUT ${s.kind.toUpperCase()} TEST (admin only)` : s.setup === "REJ" && s.trial ? `🧪 SNR REJECTION ${s.kind.toUpperCase()} TEST (admin only)` : s.news === "ai" ? "🧪 AI NEWS SIGNAL TEST (admin only)" : s.news === "after" ? "🧪 NEWS BREAKOUT TEST (admin only)" : s.nine && s.trial ? "🧪 9:59 AM SETUP TEST (admin only)" : s.setup === "BRK8" ? "🧪 8 AM BREAK + RETEST TEST (admin only)" : s.setup === "KING" ? "🧪 ZONE KING TEST (admin only)" : s.setup === "QM" && s.trial ? "🧪 QM REVERSAL TEST (admin only)" : s.setup === "CONT" && s.trial ? "🧪 CONTINUATION TEST (admin only)" : s.setup === "PAT" && s.trial ? `🧪 CHART PATTERN ${s.kind.toUpperCase()} TEST (admin only)` : s.trial ? `🧪 ${s.kind.toUpperCase()} TEST (admin only)` : s.nine ? "🕘 9:59 AM SETUP" : s.news === "pre" ? "📰 NEWS SIGNAL" : s.news === "recovery" ? "🔁 RECOVERY SETUP (after news spike)" : kindOf(s.kind).fresh + (setupOf(s) ? " · " + setupOf(s).replace("&amp;", "&") : "") + (s.beta ? " 🧪 BETA" : "");
+      const title = s.kind === "SOP" ? `🧪 PR SOP ${s.wait ? "· WAIT (EA waits)" : "· ENTRY NOW"}` : s.test ? "🧪 EA TEST (not a real setup)" : s.setup === "SNR" && s.trial ? `🧪 SNR BREAKOUT ${s.kind.toUpperCase()} TEST (admin only)` : s.setup === "REJ" && s.trial ? `🧪 SNR REJECTION ${s.kind.toUpperCase()} TEST (admin only)` : s.news === "ai" ? "🧪 AI NEWS SIGNAL TEST (admin only)" : s.news === "after" ? "🧪 NEWS BREAKOUT TEST (admin only)" : s.nine && s.trial ? "🧪 9:59 AM SETUP TEST (admin only)" : s.setup === "BRK8" ? "🧪 8 AM BREAK + RETEST TEST (admin only)" : s.setup === "KING" ? "🧪 ZONE KING TEST (admin only)" : s.setup === "STR" && s.trial ? "🧪 STRONG SWING TEST (admin only)" : s.setup === "QM" && s.trial ? "🧪 QM REVERSAL TEST (admin only)" : s.setup === "CONT" && s.trial ? "🧪 CONTINUATION TEST (admin only)" : s.setup === "PAT" && s.trial ? `🧪 CHART PATTERN ${s.kind.toUpperCase()} TEST (admin only)` : s.trial ? `🧪 ${s.kind.toUpperCase()} TEST (admin only)` : s.nine ? "🕘 9:59 AM SETUP" : s.news === "pre" ? "📰 NEWS SIGNAL" : s.news === "recovery" ? "🔁 RECOVERY SETUP (after news spike)" : kindOf(s.kind).fresh + (setupOf(s) ? " · " + setupOf(s).replace("&amp;", "&") : "") + (s.beta ? " 🧪 BETA" : "");
       for (const c of chats) { await sendLive(c, sig, title); await new Promise((r) => setTimeout(r, 60)); }
       await sendChart(chats, sig).catch((e) => console.error("signal chart failed", e));
       return;
