@@ -472,7 +472,7 @@ async function cmdHistory(chatId, a) {
     const t = s.closedAt || s.time, day = myDay(t, { weekday: "long", day: "numeric", month: "short", year: "numeric" }), p = sigPips(s);
     if (day !== lastDay) rows.push(...(rows.length ? [""] : []), `🗓 <b>${day}</b>`);
     lastDay = day;
-    rows.push(`${isWin(s) ? "✅" : p < 0 ? "❌" : "➖"}${s.tps ? ` TP${s.tpHit || 0}` : ""} ${new Date(t + 8 * 3600000).toISOString().slice(11, 16)} ${s.dir > 0 ? "BUY" : "SELL"} ${esc(s.sym)} · ${esc(s.setup === "SNR" ? "SNR " + s.kind : s.setup === "REJ" ? "Rejection " + s.kind : s.setup === "BRK8" ? "8 AM Break" : s.setup === "KING" ? "Zone King" : s.setup === "QM" ? "QM Reversal" : s.setup === "CONT" ? "Continuation" : s.nine ? "9:59 AM" : s.kind)} <b>${p > 0 ? "+" : ""}${p}</b> pips`);
+    rows.push(`${isWin(s) ? "✅" : p < 0 ? "❌" : "➖"}${s.tps ? ` TP${s.tpHit || 0}` : ""} ${new Date(t + 8 * 3600000).toISOString().slice(11, 16)} ${s.dir > 0 ? "BUY" : "SELL"} ${esc(s.sym)} · ${esc(s.setup === "SNR" ? "SNR " + s.kind : s.setup === "REJ" ? "Rejection " + s.kind : s.setup === "BRK8" ? "8 AM Break" : s.setup === "KING" ? "Zone King" : s.setup === "QM" ? "QM Reversal" : s.setup === "CONT" ? "Continuation" : s.setup === "PAT" ? "Pattern " + s.kind : s.nine ? "9:59 AM" : s.kind)} <b>${p > 0 ? "+" : ""}${p}</b> pips`);
   }
   return send(chatId, [
     "📊 <b>MEEGO AI · Signal history</b> (Malaysia time)",
@@ -1937,7 +1937,7 @@ async function autoScan() {
     if (snd) for (const kind of ["Swing", "Scalping", "Intraday"]) await rejScan(sym, sndG, all, kind).catch((e) => console.error("SNR rejection failed", kind, e));
     if (snd && KING_ON) await kingScan(sym, sndG, all).catch((e) => console.error("Zone King failed", e));
     if (snd) for (const st of ["QM", "CONT"]) await cqScan(sym, sndG, all, st).catch((e) => console.error(st + " failed", e));
-    if (snd && /^XAU/.test(sym)) await patternScan(sndG).catch((e) => console.error("chart patterns failed", e));
+    if (snd && /^XAU/.test(sym)) await patternScan(sndG, all).catch((e) => console.error("chart patterns failed", e));
     if (snd) await mapSave(sym, sndG).catch((e) => console.error("zone map failed", e));
   }
 }
@@ -2552,7 +2552,7 @@ async function cmdAdmin(chatId, a, text) {
       "<code>/testsignal buy|sell scalping|intraday|swing [limit]</code> EA test signal (only you get it) · <code>/testend</code> closes it",
       "<code>/post SELL XAUUSD 4129 4119 4140 swing Sell area, wait for price</code> swing (Ultimate only) with a note",
       "<code>/close tp</code> · <code>/close sl</code> · <code>/close be</code> closes the latest running signal (add a pair to choose: <code>/close tp XAUUSD</code>)",
-      "<code>/pattern</code> chart patterns on M15, H1 and H4 now · <code>/pattern on</code> / <code>off</code> automatic messages",
+      "<code>/pattern</code> chart patterns on M1-M5, M15, H1, H4, D1 and W1 now (signals on M15 and up) · <code>/pattern on</code> / <code>off</code> automatic messages",
       "<code>/data</code> broker prices from your EA compared with Twelve Data · <code>/data on</code> / <code>off</code> uses them for signals",
       "",
       "<b>Payments</b>",
@@ -2782,7 +2782,7 @@ async function signalChart(s) {
   if (list.length < 20) return null;
   const word = s.dir > 0 ? "BUY" : "SELL", my = new Date(s.time + 8 * 3600000), zt = Number((String(s.zkey || "").match(/^Z(\d{13})/) || [])[1] || 0);
   const why = String(s.note || "").replace(/^🤖 MEEGO AI · /, "").replace(/^(Demand|Supply) zone \S+ [\d.]+ - [\d.]+ · /, "");
-  const label = s.test ? "EA TEST" : s.setup === "SNR" ? "SNR " + s.kind.toUpperCase() : s.setup === "REJ" ? "REJECTION " + s.kind.toUpperCase() : s.setup === "BRK8" ? "8 AM BREAK" : s.setup === "KING" ? "ZONE KING" : s.setup === "QM" ? "QM REVERSAL" : s.setup === "CONT" ? "CONTINUATION" : s.nine ? "9:59 AM SETUP" : s.news === "pre" ? "NEWS" : s.news === "recovery" ? "RECOVERY" : s.kind.toUpperCase();
+  const label = s.test ? "EA TEST" : s.setup === "SNR" ? "SNR " + s.kind.toUpperCase() : s.setup === "REJ" ? "REJECTION " + s.kind.toUpperCase() : s.setup === "BRK8" ? "8 AM BREAK" : s.setup === "KING" ? "ZONE KING" : s.setup === "QM" ? "QM REVERSAL" : s.setup === "CONT" ? "CONTINUATION" : s.setup === "PAT" ? String(s.pattern || "PATTERN") : s.nine ? "9:59 AM SETUP" : s.news === "pre" ? "NEWS" : s.news === "recovery" ? "RECOVERY" : s.kind.toUpperCase();
   const opts = {
     candles: list, dir: s.dir, entry: s.entry, sl: s.sl0 ?? s.sl, tps: s.tps || [s.tp], zone: Array.isArray(s.zone) && s.setup !== "SNR" && s.setup !== "REJ" ? s.zone : null, zoneFrom: zt, tf: min, digits: digits(s.sym),
     snr: ((s.setup === "SNR" || s.setup === "REJ") && Array.isArray(s.zone)) || (s.setup === "CONT" && s.bt && s.level) ? { key: s.level ?? (s.zone[0] + s.zone[1]) / 2, levels: s.levels || [], zone: s.zone, bt: s.bt, rt: s.rt, from: s.lvFrom, rej: s.setup === "REJ" } : null,
@@ -2817,7 +2817,7 @@ async function sendChart(chats, s) {
 // Swing H1/H4 zones + H4/D1 lines. Chart: M15 (Swing H1), last 70 candles plus room on the right.
 const MAPK = { Scalping: { z: [15, 60], l: [15], tf: "15min", m: 15 }, Intraday: { z: [15, 60], l: [15, 60], tf: "15min", m: 15 }, Swing: { z: [60, 240], l: [240, 1440], tf: "1h", m: 60 } };
 const MAP_NEAR = 2; // zones and SNR lines shown on each side of price (Telegram map and EA)
-const MTF = (m) => (m >= 1440 ? "D1" : m >= 60 ? "H" + m / 60 : "M" + m);
+const MTF = (m) => (m >= 10080 ? "W1" : m >= 1440 ? "D1" : m >= 60 ? "H" + m / 60 : "M" + m);
 function mapChartSvg(candles, zones, levels, price, title, sub) {
   const cH = Math.max(...candles.map((c) => c.h)), cL = Math.min(...candles.map((c) => c.l)), room = (cH - cL) * 0.2, near = (v) => v <= cH + room && v >= cL - room;
   const g = mtChart(candles, { title, sub, color: "#f5c542", must: [price], want: [...levels.map((l) => l.v), ...zones.flatMap((z) => [z.lo, z.hi])].filter(near) });
@@ -2876,7 +2876,15 @@ async function sendMap(chatId, kind) {
 //   FORMING   = the last top / shoulder is done and price has turned, the line is not broken yet
 //   CONFIRMED = 1 full body candle, or 2 candles, closed beyond the line (patBreak)
 //   RETEST    = price came back to the broken line and a confirmation candle rejected it (patRetest)
-const PAT_ON = true, PAT_TF = [15, 60, 240];
+const PAT_ON = true, PAT_TF = [1, 3, 5, 15, 60, 240, 1440, 10080];
+// Timeframes per kind (admin, 24 Dec 2026): Scalping M1-M5, Intraday M15-H1, Swing H1, H4, D1, W1. M1-M5: the CONFIRMED message only (M1 alone ~47 a week).
+const PAT_SCALP_TF = [1, 3, 5];
+// BUY / SELL signal when a pattern is CONFIRMED (admin, 24 Dec 2026), admin-only trial: entry at the confirmation close, SL beyond the last 3 candles
+// (+0.3 x the average range), the kind's TPs. H1 = Intraday when the stop is up to 200 pips, else Swing. MT5 gold, this rule on every timeframe:
+//   M1 100 days 671 trades -73.5R · M3 10 months 436 -17.9R · M5 12 months 181 -48.6R  -> Scalping signals OFF (pattern messages still sent)
+//   M15 12 months 67 trades TP1 55% +517 pips · H1 Intraday 2 years 12 +244 · H1 Swing 36 +2674 · H4 28 months 7 +631 · D1 4 years 6 +562 · W1 1 trade -1075
+const PAT_SIG = { Scalping: false, Intraday: true, Swing: true };
+const PAT_K = { Intraday: { min: 30, max: 200, life: 24, cool: 1, day: 3 }, Swing: { min: 60, max: 600, life: 120, cool: 4, day: 2 }, 1440: { max: 1500, life: 240 }, 10080: { max: 3000, life: 720 } };
 const PAT = { zz: [2.5, 4, 6], tail: 2, same: 0.15, head: 0.2, shoulders: 0.4, necks: 0.3, full: 0.7, flat: 0.2, pole: 2, close: 0.75, round: 0.35, minBars: 8, maxBars: 110, fresh: 2 };
 // Swing points: a high / low counts once price has turned k x ATR away from it. Highs and lows alternate; `at` = the candle that proved it
 function swings(c, k, tail = 0) {
@@ -3039,9 +3047,10 @@ function patternSvg(c, q, tf) {
   const end = c.length - 1, pts = q.pts.map((z) => [z.i, z.v]), d = q.dir;
   // a reversal starts where price came through the line, not far away at the previous swing
   if (q.type === "reversal" && !/WEDGE/.test(q.name)) { let i = q.pts[1].i; while (i > q.pts[0].i && (d < 0 ? c[i].l > q.lineAt(i) : c[i].h < q.lineAt(i))) i--; pts[0] = [i, q.lineAt(i)]; }
-  const span = end - pts[0][0], from = Math.max(0, pts[0][0] - Math.max(8, Math.round(span * 0.15))), list = c.slice(from), W = 1000, H = 600, L = 14, R = 96, T = 92, B = 50, n = list.length, slots = n + Math.max(6, Math.round(n * 0.1));
+  const span = end - pts[0][0], from = Math.max(0, pts[0][0] - Math.max(8, Math.round(span * 0.15))), list = c.slice(from), W = 1000, H = 600, L = 14, R = 96, T = 92, B = 50, n = list.length, slots = n + Math.max(10, Math.round(n * 0.16));
   const K = { bg: "#0f1115", grid: "#1b1f27", text: "#c9ced8", mut: "#7c8492", up: "#26a69a", dn: "#ef5350", line: "#f5c542" }, ink = d < 0 ? "#ff6b68" : "#34d3a6";
   let hi = Math.max(...list.map((x) => x.h)), lo = Math.min(...list.map((x) => x.l));
+  if (Math.max(hi, q.target) - Math.min(lo, q.target) <= (hi - lo) * 1.7) { hi = Math.max(hi, q.target); lo = Math.min(lo, q.target); } // where price is heading, when it fits
   const pad = (hi - lo) * 0.1; hi += pad; lo -= pad;
   const step = (W - L - R) / slots, y = (v) => +(T + ((hi - v) / (hi - lo)) * (H - T - B)).toFixed(1), x = (i) => +(L + (i - from) * step + step / 2).toFixed(1);
   const f = (v) => Number(v).toFixed(2), my = (t) => new Date(t + 8 * 3600000), hm = (t) => my(t).toISOString().slice(11, 16), dm = (t) => my(t).toISOString().slice(5, 10).split("-").reverse().join("/");
@@ -3076,6 +3085,11 @@ function patternSvg(c, q, tf) {
   const mark = (i, word) => { const up = d > 0, yy = up ? y(c[i].l) + 12 : y(c[i].h) - 12, k = up ? 9 : -9; s += '<path d="M' + x(i) + " " + yy + " L" + (x(i) - 7) + " " + (yy + k) + " L" + (x(i) + 7) + " " + (yy + k) + ' Z" fill="' + ink + '"/>' + text(Math.min(x(i), W - R - 44), yy + (up ? 26 : -16), 12, ink, word, halo); };
   if (q.brk >= 0) mark(q.brk, q.retest && x(q.retest) - x(q.brk) < 62 ? "" : "BREAK");
   if (q.retest) mark(q.retest, "RETEST");
+  // where price is heading: an arrow from the line to the pattern target (dashed while FORMING), the target on the price axis
+  { const tv = Math.max(lo + (hi - lo) * 0.04, Math.min(hi - (hi - lo) * 0.04, q.target)), x0 = x(end) + step * 1.5, x1 = x(nx), y0 = yl, y1 = y(tv), ang = Math.atan2(y1 - y0, x1 - x0), hd = 13;
+    s += line(x0, y0, x1, y1, ink, 3, q.brk >= 0 ? "" : 'stroke-dasharray="9 6"') + '<path d="M' + x1 + " " + y1 + " L" + (x1 - hd * Math.cos(ang - 0.45)).toFixed(1) + " " + (y1 - hd * Math.sin(ang - 0.45)).toFixed(1) + " L" + (x1 - hd * Math.cos(ang + 0.45)).toFixed(1) + " " + (y1 - hd * Math.sin(ang + 0.45)).toFixed(1) + ' Z" fill="' + ink + '"/>';
+    s += text(x1 - 6, y1 + (d > 0 ? -12 : 22), 13, ink, (q.brk >= 0 ? "TARGET" : "IF CONFIRMED"), 'font-weight="bold" stroke="' + K.bg + '" stroke-width="4" paint-order="stroke" text-anchor="end"');
+    s += '<rect x="' + (W - R + 3) + '" y="' + (y1 - 11) + '" width="' + (R - 7) + '" height="22" rx="4" fill="' + ink + '"/>' + text(W - R / 2, y1 + 5, 13, K.bg, f(q.target) + (tv !== q.target ? (d > 0 ? " ↑" : " ↓") : ""), 'font-weight="bold" text-anchor="middle"'); }
   s += '<rect x="' + (W - R + 3) + '" y="' + (yl - 11) + '" width="' + (R - 7) + '" height="22" rx="4" fill="' + K.line + '"/>' + text(W - R / 2, yl + 5, 13, K.bg, f(q.lineAt(end)), 'font-weight="bold" text-anchor="middle"');
   const state = q.retest ? "RETEST CONFIRMED" : q.brk >= 0 ? "CONFIRMED" : "FORMING", bw = state.length * 9 + 24;
   s += text(L + 2, 34, 24, "#ffffff", q.name, 'font-weight="bold"') + text(L + 2, 60, 14, K.text, "XAUUSD " + MTF(tf) + " · " + (d < 0 ? "bearish " : "bullish ") + q.type + " pattern · MEEGO AI");
@@ -3088,7 +3102,35 @@ function patternText(q, tf) {
     q.retest ? "✅✅ <b>" + W + " RETEST CONFIRMATION</b>\nPrice broke " + b(q.neck) + ", came back to the line and was rejected: " + q.retestCandle
       : q.brk >= 0 ? "✅ <b>" + W + " CONFIRMATION</b>\n" + (q.two ? "2 candles" : "1 full body candle") + " closed " + side + " " + b(q.neck) + (q.candle && !/full body/.test(q.candle) ? " (" + q.candle + ")" : "")
       : "⏳ <b>Forming, no confirmation yet</b>\nWait for 1 full body candle or 2 candles to close " + side + " " + b(q.neck),
-    ...(q.react && !q.retest ? ["Reaction candle: " + q.react] : []), "Pattern target " + b(q.target) + " · fails " + (down ? "above" : "below") + " " + b(q.stop), "", "<i>Pattern info only, not a signal.</i>"].join("\n");
+    ...(q.react && !q.retest ? ["Reaction candle: " + q.react] : []), (q.brk >= 0 ? "📍 Price heading to " : "📍 If confirmed, price heads to ") + b(q.target) + " (" + Math.round(Math.abs(q.target - q.neck) / pip("XAUUSD")) + " pips from the line) · fails " + (down ? "above" : "below") + " " + b(q.stop), "",
+    "<i>" + (PAT_SCALP_TF.includes(tf) ? "Scalping timeframe: pattern info only, no signal." : q.retest ? "Retest only: the signal (if any) went out at the confirmation." : q.brk >= 0 ? "A 🧪 CHART PATTERN " + (down ? "SELL" : "BUY") + " signal follows when the stop fits the limits." : "A " + (down ? "SELL" : "BUY") + " signal goes out when it is confirmed.") + "</i>"].join("\n");
+}
+// BUY / SELL when a pattern is confirmed (see PAT_SIG); the latest finished candle must be the confirmation candle
+async function patternSignal(all, c, q, tf) {
+  if (q.brk < 0 || q.retest || q.age !== 0 || PAT_SCALP_TF.includes(tf)) return;
+  const n = c.length - 1, d = q.dir, A = c.slice(-14).reduce((t, x) => t + x.h - x.l, 0) / 14, last = c.slice(-3);
+  const s = { dir: d, entry: c[n].c, sl: d > 0 ? Math.min(...last.map((x) => x.l)) - 0.3 * A : Math.max(...last.map((x) => x.h)) + 0.3 * A };
+  const rp0 = Math.abs(s.entry - s.sl) / pip("XAUUSD"), kind = tf < 60 ? "Intraday" : tf === 60 && rp0 <= PAT_K.Intraday.max ? "Intraday" : "Swing", k = { ...PAT_K[kind], ...(PAT_K[tf] || {}) };
+  if (!PAT_SIG[kind]) return;
+  const zkey = "P" + tf + "|" + q.key, mine = all.filter((x) => x.setup === "PAT" && x.kind === kind && !x.test);
+  if (all.some((x) => x.zkey === zkey) || mine.some((x) => x.status === "running")) return;
+  if (Date.now() - Math.max(0, ...mine.map((x) => x.closedAt || x.time)) < k.cool * 3600000) return;
+  if (mine.filter((x) => x.time >= Date.now() - 86400000).length >= k.day) return;
+  if (!(await reprice(s, "XAUUSD"))) return;
+  const rp = Math.abs(s.entry - s.sl) / pip("XAUUSD");
+  if (rp < k.min || rp > k.max) return;
+  for (const f of ["entry", "sl"]) s[f] = Number(s[f].toFixed(2));
+  await db.from("signals").insert({ id: crypto.randomUUID(), data: {
+    kind, sym: "XAUUSD", ...s, ...tpPlan("XAUUSD", d, s.entry, s.sl, kind === "Swing" ? SWING_TP : INTRADAY_TP), zkey, setup: "PAT", pattern: q.name, ptf: tf,
+    level: Number(q.neck.toFixed(2)), target: Number(q.target.toFixed(2)), order: "instant", life: k.life, trial: true, auto: true,
+    note: `🤖 MEEGO AI · Chart pattern ${q.name} ${MTF(tf)} confirmed: ${q.two ? "2 candles" : "1 full body candle"} closed ${d > 0 ? "above" : "below"} ${q.neck.toFixed(2)} · pattern target ${q.target.toFixed(2)}`,
+    status: "running", time: Date.now(), src: srcNow(), closedAt: null } });
+}
+// D1 and W1 from Twelve Data (2000 H1 candles only make ~87 daily ones); finished candles only
+async function patternBig() {
+  const out = {}, now = Date.now();
+  for (const [tf, iv] of [[1440, "1day"], [10080, "1week"]]) out[tf] = (await tdCandles("XAUUSD", iv).catch(() => [])).filter((x) => x.t + tf * 60000 <= now).slice(-400);
+  return out;
 }
 async function sendPattern(chats, c, q, tf) {
   const fontBuffers = await resvgFonts();
@@ -3102,15 +3144,16 @@ async function sendPattern(chats, c, q, tf) {
   }
 }
 // Every scan: each pattern is sent once when it forms, once when it is confirmed and once on a confirmed retest (admins only)
-async function patternScan(G) {
+async function patternScan(G, all = []) {
   const cfg = await settings();
   if (!PAT_ON || cfg.patterns === "off") return;
   let seen = {};
   try { seen = JSON.parse(cfg.pattern_seen || "{}"); } catch { seen = {}; }
-  const now = Date.now(), out = [];
+  const now = Date.now(), out = [], big = await patternBig();
   for (const tf of PAT_TF) {
-    const c = G(tf), q = c ? findPattern(c) : null;
+    const c = tf >= 1440 ? big[tf] : G(tf), q = c && c.length >= 80 ? findPattern(c) : null;
     if (!q || q.age > PAT.fresh) continue;
+    if (PAT_SCALP_TF.includes(tf) && (q.brk < 0 || q.retest)) continue; // M1-M5: the confirmed message only
     const id = `${tf}|${q.key}|${q.retest ? "R" : q.brk >= 0 ? "C" : "F"}`;
     if (seen[id] || (q.brk < 0 && seen[`${tf}|${q.key}|C`])) continue;
     seen[id] = now; out.push([c, q, tf]);
@@ -3119,7 +3162,10 @@ async function patternScan(G) {
   for (const k of Object.keys(seen)) if (now - seen[k] > 30 * 86400000) delete seen[k];
   await db.from("app_settings").upsert({ key: "pattern_seen", value: JSON.stringify(seen) }); // before sending, so a slow send is never repeated
   const chats = await adminIds();
-  for (const [c, q, tf] of out) await sendPattern(chats, c, q, tf);
+  for (const [c, q, tf] of out) {
+    await sendPattern(chats, c, q, tf);
+    await patternSignal(all, c, q, tf).catch((e) => console.error("pattern signal failed", e));
+  }
 }
 // /pattern: what is on the chart right now · /pattern on | off: the automatic messages
 async function cmdPattern(chatId, opt) {
@@ -3127,8 +3173,8 @@ async function cmdPattern(chatId, opt) {
     await db.from("app_settings").upsert({ key: "patterns", value: opt });
     return send(chatId, `📐 Automatic pattern messages: <b>${opt.toUpperCase()}</b>`);
   }
-  const G = sndCandles("XAUUSD", await candles("XAUUSD", "1min"), await candles("XAUUSD", "15min"), await candles("XAUUSD", "1h")), found = PAT_TF.map((tf) => [G(tf), findPattern(G(tf)), tf]).filter((x) => x[1]);
-  if (!found.length) return send(chatId, "📐 No chart pattern on M15, H1 or H4 right now. I'll send one when it appears.\n\n<code>/pattern off</code> stops the automatic messages.");
+  const G = sndCandles("XAUUSD", await candles("XAUUSD", "1min"), await candles("XAUUSD", "15min"), await candles("XAUUSD", "1h")), big = await patternBig(), found = PAT_TF.map((tf) => { const c = tf >= 1440 ? big[tf] : G(tf); return [c, c && c.length >= 80 ? findPattern(c) : null, tf]; }).filter((x) => x[1]);
+  if (!found.length) return send(chatId, "📐 No chart pattern on M1 to W1 right now. I'll send one when it appears.\n\n<code>/pattern off</code> stops the automatic messages.");
   for (const [c, q, tf] of found) await sendPattern([chatId], c, q, tf);
 }
 
@@ -3147,14 +3193,14 @@ async function onDbEvent(ev) {
     const chats = await audience(s.kind, !!s.trial);
     if (ev.op === "INSERT" && s.status === "running") {
       const sig = { id: ev.record.id, ...s };
-      const title = s.kind === "SOP" ? `🧪 PR SOP ${s.wait ? "· WAIT (EA waits)" : "· ENTRY NOW"}` : s.test ? "🧪 EA TEST (not a real setup)" : s.setup === "SNR" ? `🧪 SNR BREAKOUT ${s.kind.toUpperCase()} TEST (admin only)` : s.setup === "REJ" ? `🧪 SNR REJECTION ${s.kind.toUpperCase()} TEST (admin only)` : s.nine && s.trial ? "🧪 9:59 AM SETUP TEST (admin only)" : s.setup === "BRK8" ? "🧪 8 AM BREAK + RETEST TEST (admin only)" : s.setup === "KING" ? "🧪 ZONE KING TEST (admin only)" : s.setup === "QM" ? "🧪 QM REVERSAL TEST (admin only)" : s.setup === "CONT" ? "🧪 CONTINUATION TEST (admin only)" : s.trial ? `🧪 ${s.kind.toUpperCase()} TEST (admin only)` : s.nine ? "🕘 9:59 AM SETUP" : s.news === "pre" ? "📰 NEWS SIGNAL" : s.news === "recovery" ? "🔁 RECOVERY SETUP (after news spike)" : kindOf(s.kind).fresh;
+      const title = s.kind === "SOP" ? `🧪 PR SOP ${s.wait ? "· WAIT (EA waits)" : "· ENTRY NOW"}` : s.test ? "🧪 EA TEST (not a real setup)" : s.setup === "SNR" ? `🧪 SNR BREAKOUT ${s.kind.toUpperCase()} TEST (admin only)` : s.setup === "REJ" ? `🧪 SNR REJECTION ${s.kind.toUpperCase()} TEST (admin only)` : s.nine && s.trial ? "🧪 9:59 AM SETUP TEST (admin only)" : s.setup === "BRK8" ? "🧪 8 AM BREAK + RETEST TEST (admin only)" : s.setup === "KING" ? "🧪 ZONE KING TEST (admin only)" : s.setup === "QM" ? "🧪 QM REVERSAL TEST (admin only)" : s.setup === "CONT" ? "🧪 CONTINUATION TEST (admin only)" : s.setup === "PAT" ? `🧪 CHART PATTERN ${s.kind.toUpperCase()} TEST (admin only)` : s.trial ? `🧪 ${s.kind.toUpperCase()} TEST (admin only)` : s.nine ? "🕘 9:59 AM SETUP" : s.news === "pre" ? "📰 NEWS SIGNAL" : s.news === "recovery" ? "🔁 RECOVERY SETUP (after news spike)" : kindOf(s.kind).fresh;
       for (const c of chats) { await sendLive(c, sig, title); await new Promise((r) => setTimeout(r, 60)); }
       await sendChart(chats, sig).catch((e) => console.error("signal chart failed", e));
       return;
     }
     const label = `${s.trial ? "🧪 " : ""}${s.dir > 0 ? "BUY" : "SELL"}${s.order === "limit" ? " LIMIT" : ""} <b>${esc(s.sym)}</b>`;
     // which setup and which type, for the TP / result messages (admin, 3 Dec 2026)
-    const setupName = s.setup === "SNR" ? "SNR BREAKOUT" : s.setup === "REJ" ? "SNR REJECTION" : s.setup === "QM" ? "QM REVERSAL" : s.setup === "CONT" ? "CONTINUATION"
+    const setupName = s.setup === "SNR" ? "SNR BREAKOUT" : s.setup === "REJ" ? "SNR REJECTION" : s.setup === "QM" ? "QM REVERSAL" : s.setup === "CONT" ? "CONTINUATION" : s.setup === "PAT" ? "CHART PATTERN"
       : s.setup === "BRK8" ? "8 AM BREAK" : s.setup === "KING" ? "ZONE KING" : s.nine ? "9:59 AM" : s.news ? "NEWS" : /^Z\d/.test(String(s.zkey || "")) ? "S&amp;D" : "";
     const who = `${s.dir > 0 ? "🟢 BUY" : "🔴 SELL"} <b>${esc(s.sym)}</b> · ${setupName ? setupName + " · " : ""}${esc(String(s.kind || "").toUpperCase())}${s.trial ? " 🧪" : ""}`;
     if (ev.op === "UPDATE" && old?.wait && !s.wait && s.status === "running") {

@@ -12,8 +12,8 @@ const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
 
 // how long a cached answer is reused, per interval (seconds)
-const TTL: Record<string, number> = { "1min": 180, "15min": 300, "1h": 900 };
-const SIZE: Record<string, number> = { "1min": 2000, "15min": 500, "1h": 2000 }; // 1min: 2000 so M12 has 160+ candles for SNR levels
+const TTL: Record<string, number> = { "1min": 180, "15min": 300, "1h": 900, "1day": 21600, "1week": 21600 }; // 1day / 1week: chart patterns on D1 and W1
+const SIZE: Record<string, number> = { "1min": 2000, "15min": 500, "1h": 2000, "1day": 500, "1week": 400 }; // 1min: 2000 so M12 has 160+ candles for SNR levels
 
 function toProvider(sym: string): string | null {
   const s = sym.toUpperCase().replace(/[^A-Z0-9]/g, "");
