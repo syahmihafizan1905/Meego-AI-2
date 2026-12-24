@@ -1318,11 +1318,15 @@ function smZones(c, dir) {
     let fvg = null;
     for (let j = i; j <= k - 1 && j + 2 < n; j++) if (dir > 0 ? c[j + 2].l > c[j].h : c[j + 2].h < c[j].l) { fvg = dir > 0 ? { t: c[j + 1].t, lo: c[j].h, hi: c[j + 2].l } : { t: c[j + 1].t, lo: c[j + 2].h, hi: c[j].l }; break; }
     const same = p.hi.concat(p.lo).filter((x) => x.i < pre.length - 3 && x.v >= b.l - 0.25 * a && x.v <= b.h + 0.25 * a).length;
+    // zone quality (admin, 24 Dec 2026: "cari zone yang kuat, fresh lagi bagus, pastikan ada liquidity"):
+    // imp = how hard price left the base (best close within 5 candles, in ATR); liqO = the base took out an earlier swing (liquidity grab) and closed back
+    const imp = Math.max(...c.slice(i + 1, Math.min(n, i + 6)).map((x) => (x.c - b.c) * dir)) / a, ext0 = dir > 0 ? Math.min(...c.slice(Math.max(0, i - 2), i + 1).map((x) => x.l)) : Math.max(...c.slice(Math.max(0, i - 2), i + 1).map((x) => x.h));
+    const liqO = (dir > 0 ? p.lo : p.hi).some((q) => q.i < pre.length - 3 && (q.v - ext0) * dir > 0 && (q.v - ext0) * dir < 1.5 * a && (b.c - q.v) * dir > 0);
     const bot = b.l, top = b.h, aft = c.slice(k + 1);
     if (top - bot < 0.05 * a) continue; // a flat candle is not a zone
     if (aft.some((x) => (dir > 0 ? x.c < bot : x.c > top))) continue;
     const f = aft.findIndex((x) => (dir > 0 ? x.l <= top : x.h >= bot));
-    out.push({ t: b.t, kt: c[k].t, bot, top, f: f < 0 ? null : aft[f].t, fage: f < 0 ? 0 : aft.length - f, bos: lv, fvg, same });
+    out.push({ t: b.t, kt: c[k].t, bot, top, f: f < 0 ? null : aft[f].t, fage: f < 0 ? 0 : aft.length - f, bos: lv, fvg, same, imp, liqO });
   }
   return out;
 }
@@ -1354,6 +1358,9 @@ function smc(kind, G, used, kk) {
       const cand = (dir > 0 ? p.lo : p.hi).map((q) => ({ v: q.v, t: old[q.i].t })).filter((q) => (q.v - ext) * dir > 0.05 * z15 && (q.v - ext) * dir < 1.5 * z15 && !old.slice(0, old.length - SM.pre).some((x) => x.t > q.t && (dir > 0 ? x.c < q.v : x.c > q.v)));
       let lv = cand.sort((x, y) => (x.v - y.v) * dir)[0] || null;
       if (lv && (L.c - lv.v) * dir <= 0) lv = null;
+      // strong zone + liquidity (see ZQ): liquidity = the zone grabbed it when it formed, price swept a low/high on the way in, or equal lows/highs sit at the zone
+      const liq = !!(z.liqO || lv || z.same >= SM.snr);
+      if ((k.imp && z.imp < k.imp) || (k.liq && !liq)) continue;
       const b = n - rec.length + e, pre = C.slice(Math.max(0, b - 20), b + 2), ph = pivots(pre, 2), hs = (dir > 0 ? ph.hi : ph.lo).filter((x) => x.i < pre.length - 1).at(-1);
       const ch = hs && (L.c - hs.v) * dir > 0 && b < n - 1 ? { v: hs.v, t: pre[hs.i].t } : null;
       if (!(pin || eng || ch)) continue; // at least one entry confirmation
@@ -1365,7 +1372,7 @@ function smc(kind, G, used, kk) {
       if (room < SM.rr) continue;
       const rp = risk / pip("XAUUSD");
       if (rp < k.min || rp > k.max) continue;
-      if (!best || opt.length > best.opt.length) best = { dir, key: "Z" + z.t + dir, entry: L.c, sl, z, opt };
+      if (!best || opt.length > best.opt.length || (opt.length === best.opt.length && z.imp > best.z.imp)) best = { dir, key: "Z" + z.t + dir, entry: L.c, sl, z, opt, liq };
     }
   }
   return best;
@@ -1442,7 +1449,11 @@ async function sndReady(kind, G, price, used, sym) {
 // Each timeframe on its own (admin, 3 Dec 2026: "/" means OR): the zone and the confirmation candle on the same timeframe, trend one up.
 // Backtest (MT5 gold): Intraday M15 (2+ confirmations) 6 months 90 trades +730 pips, H1 13 trades -788, M15 or H1 together 98 trades -149;
 // Swing H4 (trend D1) 17 months 19 trades +2512 pips, D1 never fired. Admin chose all the listed timeframes anyway.
-const KXS = { Intraday: [{ st: 240, zt: 60, ct: 60 }, { st: 60, zt: 15, ct: 15 }], Swing: [{ st: 1440, zt: 1440, ct: 1440 }, { st: 1440, zt: 240, ct: 240 }] };
+// Strong zone + liquidity (admin, 24 Dec 2026: "cari zone yang kuat, fresh lagi bagus, pastikan ada liquidity"). Zones are already fresh: only the first return counts.
+// liq = the zone must have liquidity (it grabbed a swing when it formed, price swept a low/high on the way in, or equal lows/highs sit at the zone); imp = departure in ATR.
+// MT5 gold, now -> with the rule: Swing H4 28 months 38 trades +1475 pips -> liq 20 trades TP1 45% +3191 (both halves up) = ON.
+// Intraday M15 12 months 124 +2188 -> liq 81 +1047, imp 2 72 +1317, imp 2 + liq 47 -488; Intraday H1 every variant lost more -> not applied there.
+const KXS = { Intraday: [{ st: 240, zt: 60, ct: 60 }, { st: 60, zt: 15, ct: 15 }], Swing: [{ st: 1440, zt: 1440, ct: 1440 }, { st: 1440, zt: 240, ct: 240, liq: 1 }] };
 function sndSetup(kind, G, price, used) {
   for (const kk of KXS[kind] || [{}]) {
     const r = sndOne(kind, G, used, kk);
@@ -1460,7 +1471,12 @@ function sndOne(kind, G, used, kk) {
   if (kind === "Intraday" && (s.opt || []).length < 3) return null;
   const tf = (x) => (x >= 1440 ? "D1" : x >= 240 ? "H4" : x >= 60 ? "H1" : "M" + x), k = { ...KX[kind], ...kk };
   return { dir: s.dir, entry: s.entry, sl: s.sl, zkey: s.key, zone: [Number(s.z.bot.toFixed(2)), Number(s.z.top.toFixed(2))], order: "instant", ...(kind === "Swing" ? { life: k.life } : {}),
-    note: `🤖 MEEGO AI · ${s.dir > 0 ? "Demand" : "Supply"} zone ${tf(k.zt)} ${s.z.bot.toFixed(2)} - ${s.z.top.toFixed(2)} · ${s.opt.join(" + ")}` };
+    note: `🤖 MEEGO AI · ${s.dir > 0 ? "Demand" : "Supply"} zone ${tf(k.zt)} ${s.z.bot.toFixed(2)} - ${s.z.top.toFixed(2)} · ${s.opt.join(" + ")} · ${zoneQuality(s)}` };
+}
+// strength, fresh and liquidity of an S&D zone, for the signal note
+function zoneQuality(s) {
+  const lq = [s.z.liqO && "grabbed when the zone formed", s.opt.includes("Sweep") && "swept on the way in", s.z.same >= SM.snr && (s.dir > 0 ? "equal lows" : "equal highs") + " at the zone"].filter(Boolean);
+  return `${s.z.imp >= 2 ? "strong" : "zone"} departure ${s.z.imp.toFixed(1)}x ATR · fresh (first return) · liquidity: ${lq.length ? lq.join(", ") : "none"}`;
 }
 // Scalping: price comes into a strong, fresh M15 zone (price left it by 2x ATR or more) -> signal at once, no confirmation candle.
 // 2 months of 5-min gold, 4 pips spread, this scanner: stops up to 80 pips 93-97 signals -5.1R to -7.1R, up to 100 pips (in use) 101-106 signals +1.3R to -3.1R, up to 120 pips 110-114 signals +1.8R to +6.7R. M5 zones lost 35R.
@@ -1517,11 +1533,17 @@ const SNRK = {
   Swing: { lt: 240, bt: 60, min: 60, max: 300, open: 1, cool: 4, day: 2, life: 120, away: 1.5, win: 30 },
 };
 function snrLevels(H, P = SNRB) {
-  const x = H.slice(-P.look), a = atr(x), p = pivots(x, P.piv), pts = p.hi.concat(p.lo).map((q) => ({ v: q.v, t: x[q.i].t })).sort((u, w) => u.v - w.v), out = [];
+  const x = H.slice(-P.look), a = atr(x), p = pivots(x, P.piv), pts = p.hi.map((q) => ({ v: q.v, t: x[q.i].t, i: q.i, hi: true })).concat(p.lo.map((q) => ({ v: q.v, t: x[q.i].t, i: q.i, hi: false }))).sort((u, w) => u.v - w.v), out = [];
   for (let i = 0; i < pts.length; ) {
     let j = i;
     while (j + 1 < pts.length && pts[j + 1].v - pts[i].v <= P.tol * a) j++;
-    if (j - i + 1 >= P.touches) { const g = pts.slice(i, j + 1); out.push({ v: g.reduce((s, q) => s + q.v, 0) / g.length, n: g.length, last: Math.max(...g.map((q) => q.t)), first: Math.min(...g.map((q) => q.t)) }); }
+    if (j - i + 1 >= P.touches) {
+      const g = pts.slice(i, j + 1), v = g.reduce((s, q) => s + q.v, 0) / g.length;
+      // quality (admin, 24 Dec 2026): react = the biggest move away from a touch within 10 candles (ATR); sw = candles that wicked through it and closed back (liquidity taken)
+      const react = Math.max(...g.map((q) => { const after = x.slice(q.i + 1, q.i + 11); return after.length ? (q.hi ? q.v - Math.min(...after.map((y) => y.l)) : Math.max(...after.map((y) => y.h)) - q.v) / a : 0; }));
+      const sw = x.filter((y) => (y.h > v + 0.1 * a && y.c < v && y.o < v) || (y.l < v - 0.1 * a && y.c > v && y.o > v)).length;
+      out.push({ v, n: g.length, last: Math.max(...g.map((q) => q.t)), first: Math.min(...g.map((q) => q.t)), react, sw });
+    }
     i = j + 1;
   }
   return { levels: out, a };
@@ -1535,6 +1557,7 @@ function snrBreak(H, M, used, k) {
   for (const lv of levels) {
     for (const dir of [1, -1]) {
       if (strong === -dir) continue; // not against a strong trend on the level timeframe
+      if ((P.react && lv.react < P.react) || (P.sweep && lv.sw < P.sweep)) continue; // strong level with liquidity (ZQ)
       // the break, within the last `win` candles, after the level held for `clean` candles (admin's rule, 28 Nov 2026: a full-body break):
       // 1 candle: closes through the level with a full body (body >= `full` of its range), or
       // 2 candles: one closes through it, the next one's whole body (open and close) is beyond the level
@@ -1635,6 +1658,7 @@ function snrBounce(H, M, used, k) {
   for (const lv of levels) {
     for (const dir of [1, -1]) {
       if (strong === -dir) continue;
+      if ((P.react && lv.react < P.react) || (P.sweep && lv.sw < P.sweep)) continue; // strong level with liquidity (ZQ)
       if ((L.c - lv.v) * dir <= 0) continue; // price on the right side: above a support (BUY), below a resistance (SELL)
       const tip = (x) => (dir > 0 ? x.l : x.h), at = (x) => (tip(x) - lv.v) * dir <= P.near * a;
       if (!at(L) || !rejectionCandle(M, dir)) continue;
@@ -1664,7 +1688,11 @@ function snrBounce(H, M, used, k) {
 // Swing H4 17 months 13 trades TP1 46% +485 pips (D1 never fired; room / 3 touches / trend filters were worse);
 // Intraday H1|M15 6 months 60 trades TP1 22% -2036 pips (every filter and 1R/2R/3R TPs still lost) -> was OFF; the admin turned it on.
 const REJ_ON = { Scalping: true, Intraday: true, Swing: true }; // Intraday turned on by the admin (3 Dec 2026) despite the backtest
-const REJP = { Scalping: [{ lt: 5, bt: 5 }, { lt: 3, bt: 3 }], Intraday: [{ lt: 60, bt: 60 }, { lt: 15, bt: 15 }], Swing: [{ lt: 1440, bt: 1440, max: 1500, life: 240 }, { lt: 240, bt: 240 }] };
+// Strong level with liquidity (admin, 24 Dec 2026): react = the biggest move away from one of its touches (ATR), sweep = candles that wicked through it and closed back.
+// MT5 gold, now -> with the rule: M5 12 months 331 trades +851 pips -> react 3: 211 +1384 (both halves up); M3 10 months -937 -> sweep 1: -796;
+// H1 2 years 64 +187 -> react 2: 59 +344; M15 12 months 92 -1972 -> sweep 2: 80 -1377 (still losing); H4 28 months 48 -2161 -> react 3: 25 TP1 40% +1443.
+// SNR breakout: no filter helped (M15 +687 -> +659 / +467), so not applied there; its level (2+ equal highs / lows) is the liquidity it breaks.
+const REJP = { Scalping: [{ lt: 5, bt: 5, react: 3 }, { lt: 3, bt: 3, sweep: 1 }], Intraday: [{ lt: 60, bt: 60, react: 2 }, { lt: 15, bt: 15, sweep: 2 }], Swing: [{ lt: 1440, bt: 1440, max: 1500, life: 240 }, { lt: 240, bt: 240, react: 3 }] };
 async function rejScan(sym, G, all, kind) {
   if (!REJ_ON[kind]) return;
   const k = SNRK[kind], mine = all.filter((s) => s.setup === "REJ" && s.kind === kind && s.sym === sym && !s.test);
@@ -1683,7 +1711,7 @@ async function rejScan(sym, G, all, kind) {
   const lo = b.lv.v - SNRB.near * b.a, hi = b.lv.v + SNRB.near * b.a, d = digits(sym), side = b.dir > 0 ? "support" : "resistance";
   const lvls = snrLevels(G(kk.lt), { ...SNRB, ...kk }).levels.map((l) => [Number(l.v.toFixed(d)), l.n]);
   const s = { dir: b.dir, entry: b.entry, sl: b.sl, zkey: b.key, zone: [Number(lo.toFixed(2)), Number(hi.toFixed(2))], order: "instant", setup: "REJ", life: kk.life, level: Number(b.lv.v.toFixed(d)), levels: lvls, lvFrom: b.lv.first,
-    note: `🤖 MEEGO AI · SNR rejection · ${TFN(kk.lt)} ${side} ${b.lv.v.toFixed(2)} (${b.lv.n} touches) rejected again with a ${TFN(kk.bt)} pin bar / engulfing → ${b.dir > 0 ? "BUY" : "SELL"}` };
+    note: `🤖 MEEGO AI · SNR rejection · ${TFN(kk.lt)} ${side} ${b.lv.v.toFixed(2)} (${b.lv.n} touches, reaction ${b.lv.react.toFixed(1)}x ATR, ${b.lv.sw} liquidity sweeps) rejected again with a ${TFN(kk.bt)} pin bar / engulfing → ${b.dir > 0 ? "BUY" : "SELL"}` };
   if (!(await reprice(s, sym))) return;
   const rp = Math.abs(s.entry - s.sl) / pip(sym);
   if (rp < kk.min || rp > kk.max) return;
