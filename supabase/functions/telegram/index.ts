@@ -1143,62 +1143,70 @@ async function newsSend(lines, adminLine) {
     await new Promise((r) => setTimeout(r, 60));
   }
 }
-/* After-news setup (admin only for now, 24 Dec 2026): the first M5 candle of the news is the box. An M5 close outside it, with the H1 trend = limit order at the broken side.
-   MT5 gold, Dec 2025 - Dec 2026, 5 pips spread, at 8:30 / 10:00 / 14:00 New York with a candle at least 2x normal: 64 trades, TP1 67%, +834 pips
-   (first half +354, second half +479). WRONG: those dates came from price jumps with a clock that was an hour off in summer.
-   Again on 25 Dec 2026 with the real calendar and the right clock (Aug 2025 - Dec 2026): 55 trades, TP1 56%, -56 pips. No edge shown, keep it on trial. Entering at once with the spike: about 45%. */
-const NA = { min: 2, atr: 48, wait: 18, ma: 50, sl: 0.6, buf: 0.5, expire: 2, life: 12, minR: 2, maxR: 40 };
-function newsBreak(m5, h1, t0) {
-  const M5 = 300000, i = m5.findIndex((x) => x.t === t0);
-  if (i < NA.atr / 2) return null; // the news candle isn't there yet, or too little history
-  const before = m5.slice(Math.max(0, i - NA.atr), i), avg = before.reduce((t, x) => t + x.h - x.l, 0) / before.length, b = m5[i], size = (b.h - b.l) / avg;
-  const c = h1.filter((x) => x.t + 3600000 <= t0).slice(-201).map((x) => x.c);
-  if (c.length < 60) return null;
-  const trend = Math.sign(c.at(-1) - ema(c, NA.ma).at(-1)), out = { size, trend, h: b.h, l: b.l };
-  if (size < NA.min || !trend) return { ...out, small: size < NA.min };
-  for (const x of m5.slice(i + 1, i + 1 + NA.wait)) {
-    const dir = x.c > b.h ? 1 : x.c < b.l ? -1 : 0;
-    if (!dir) continue;
-    const entry = dir > 0 ? b.h : b.l;
-    return { ...out, dir, at: x.t + M5, entry, sl: entry - dir * (NA.sl * (b.h - b.l) + NA.buf) };
-  }
-  return out;
+/* After-news setup (admin only, 25 Dec 2026): five conditions together. It replaced the plain M5 breakout + retest, which had no edge (55 trades, TP1 56%, -56 pips).
+   1) actual vs forecast gives the side, and no number of the release points the other way  2) the first M15 candle closes that way  3) the H1 EMA50 trend agrees
+   4) an M15 close beyond the news candle within 90 minutes, then a limit order at the broken side  5) SL 0.6 x news candle, 20-400 pips.
+   MT5 gold M15, real calendar, Nov 2022 - Dec 2026, 5 pips spread: 49 trades, TP1 63%, +661 pips (first half +639, second half +22);
+   with this bot's own TP distances +1165 (+618 / +547). About one a month; too few to be proof.
+   Without the retest: 96 trades -471. Without the numbers: 103 trades +270. */
+const NA = { keys: ["NFP", "CPI", "GDP", "Jobless Claims", "ISM Services", "JOLTS"], wait: 6, ma: 50, sl: 0.6, buf: 0.5, expire: 2, life: 12, minR: 2, maxR: 40 };
+// The side the numbers give gold: 1 / -1, 0 = no surprise (or no forecast), null = they point different ways
+function newsSide(list) { // [[key, parts], ...]
+  const v = new Set(list.flatMap(([key, parts]) => NEWS_INFO[key].parts.map((p, i) => { const [a, f] = parts[i] ?? []; return a == null || f == null ? 0 : -p[2] * Math.sign(a - f); })).filter(Boolean));
+  return v.size > 1 ? null : [...v][0] ?? 0;
+}
+function newsBreak(m15, h1, t0) {
+  const M15 = 900000, i = m15.findIndex((x) => x.t === t0), c = h1.filter((x) => x.t + 3600000 <= t0).slice(-400).map((x) => x.c);
+  if (i < 0 || c.length < 100) return null;
+  const b = m15[i], dir = Math.sign(b.c - b.o), out = { dir, trend: Math.sign(c.at(-1) - ema(c, NA.ma).at(-1)), h: b.h, l: b.l, level: dir > 0 ? b.h : b.l, R: NA.sl * (b.h - b.l) + NA.buf };
+  const x = dir && m15.slice(i + 1, i + 1 + NA.wait).find((y) => (y.c - out.level) * dir > 0);
+  return x ? { ...out, at: x.t + M15 } : out;
 }
 async function newsAfter() {
-  const now = Date.now(), M5 = 300000, end = (1 + NA.wait) * M5 + 6 * 60000;
-  const t0 = (await newsWeek(100000).catch(() => [])).filter((e) => e.impact === "High" && e.t <= now - M5 && e.t > now - end).at(-1)?.t;
+  const now = Date.now(), M15 = 900000, end = (1 + NA.wait) * M15 + 6 * 60000;
+  const near = (await newsWeek(100000).catch(() => [])).filter((e) => e.t <= now - M15 && e.t > now - end && NA.keys.some((k) => NEWS_INFO[k].is.test(e.title))), t0 = near.at(-1)?.t;
   if (!t0 || !marketOpen(new Date(now), "XAUUSD")) return;
   const cfg = await settings();
   let st = {}; try { st = JSON.parse(cfg.news_after || "{}"); } catch (_) { st = {}; }
-  if (st.t === t0 && st.done) return;
-  const m1 = await candles("XAUUSD", "1min"), last = m1.at(-1)?.t ?? 0, closed = Math.floor((last + 60000) / M5) * M5;
-  if (closed < t0 + M5) return; // the news candle hasn't closed in our data yet
-  const b = newsBreak(group(m1, 5).filter((x) => x.t < closed), await candles("XAUUSD", "1h"), t0);
+  if (st.t !== t0) st = { t: t0 };
+  if (st.done) return;
+  const m1 = await candles("XAUUSD", "1min"), last = m1.at(-1)?.t ?? 0, closed = Math.floor((last + 60000) / M15) * M15;
+  if (closed < t0 + M15) return; // the news candle hasn't closed in our data yet
+  const b = newsBreak(group(m1, 15).filter((x) => x.t < closed), await candles("XAUUSD", "1h"), t0);
   if (!b) return;
-  const p = (v) => `<code>${px(v, "XAUUSD")}</code>`, tell = async (l) => { for (const id of await adminIds()) await send(id, l.join("\n")); };
-  const save = (done) => db.from("app_settings").upsert({ key: "news_after", value: JSON.stringify({ t: t0, done }) });
-  const head = `📰 <b>AFTER THE NEWS</b> · ${myTime(t0)} 🧪`, late = now >= t0 + end - 60000;
-  if (st.t !== t0) {
-    const none = b.small || !b.trend;
-    await save(none);
-    if (none) return tell([head, "", "👉 ⚪ <b>NO SETUP</b>", b.small ? "The news moved gold only a little." : "The H1 trend is not clear."]);
-    if (!b.dir) await tell([head, "", `H1 trend: ${b.trend > 0 ? "🟢 UP" : "🔴 DOWN"}`, "", `👉 <b>WAIT for ${b.trend > 0 ? "BUY" : "SELL"}</b>`, `1. An M5 candle closes ${b.trend > 0 ? "above" : "below"} ${p(b.trend > 0 ? b.h : b.l)}`, "2. Price comes back to that level = entry", "", `⏰ Valid until ${myTime(t0 + (1 + NA.wait) * M5)}`]);
+  const keys = NA.keys.filter((k) => near.some((e) => e.t === t0 && NEWS_INFO[k].is.test(e.title))), p = (v) => `<code>${px(v, "XAUUSD")}</code>`, side = (d) => (d > 0 ? "BUY" : "SELL"), late = now >= t0 + end - 60000;
+  const save = () => db.from("app_settings").upsert({ key: "news_after", value: JSON.stringify(st) });
+  const tell = async (l) => { for (const id of await adminIds()) await send(id, [`📰 <b>AFTER THE NEWS</b> 🧪 · ${esc(keys.join(" + "))} ${myTime(t0)}`, "", ...l].join("\n")); };
+  const stop = async (why) => { st.done = true; await save(); return tell(["👉 ⚪ <b>NO ENTRY</b>", why]); };
+  if (!b.dir || b.dir !== b.trend) return stop(!b.dir ? "The first M15 candle closed flat." : `The first M15 candle closed ${b.dir > 0 ? "up" : "down"}, but the H1 trend is ${b.trend > 0 ? "up" : "down"}.`);
+  // the numbers: asked again every minute until all of them are published
+  if (st.side === undefined) {
+    const day = new Date(t0).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+    let list = null;
+    try { list = await Promise.all(keys.map(async (k) => [k, await Promise.all(NEWS_INFO[k].parts.map((x) => nhNumbers(x[0], day)))])); } catch (e) { console.error("after-news numbers", String(e)); }
+    if (!list || list.some(([, parts]) => parts.some((x) => !x))) return late ? stop("The actual number didn't arrive in time.") : undefined;
+    const s = newsSide(list);
+    if (!s) return stop(s === null ? "The numbers point different ways." : "No surprise: the number is the same as the forecast, or there was no forecast.");
+    if (s !== b.dir) return stop(`The numbers say ${side(s)}, but the first M15 candle closed ${b.dir > 0 ? "up" : "down"}.`);
+    st.side = s;
+    st.txt = list.map(([k, parts]) => nhWhy(k, parts)).find((w) => w.dir)?.txt ?? "";
+    await save();
+    if (!b.at) await tell([`💡 ${st.txt}`, `✅ Number · ✅ M15 candle · ✅ H1 trend`, "", `👉 <b>WAIT for ${side(s)}</b>`, `1. An M15 candle closes ${s > 0 ? "above" : "below"} ${p(b.level)}`, "2. Price comes back to that level = entry", "", `⏰ Valid until ${myTime(t0 + (1 + NA.wait) * M15)}`]);
   }
-  if (!b.dir) {
-    if (!late) return;
-    await save(true);
-    return tell([head, "", "👉 ⚪ <b>NO ENTRY</b>", "Price never broke out of the news candle."]);
-  }
-  await save(true);
-  const R = Math.abs(b.entry - b.sl), why = b.dir !== b.trend ? "Price broke out against the H1 trend." : now - b.at > 6 * 60000 ? "The breakout was seen too late." : R < NA.minR || R > NA.maxR ? `The SL would be ${Math.round(R / pip("XAUUSD"))} pips, too ${R > NA.maxR ? "far" : "close"}.` : "";
-  if (why) return tell([head, "", "👉 ⚪ <b>NO ENTRY</b>", why]);
+  if (!b.at) return late ? stop("Price never closed outside the news candle.") : undefined;
+  const dir = b.dir, entry0 = b.level, sl0 = entry0 - dir * b.R;
+  if (now - b.at > 20 * 60000) return stop("The breakout was seen too late.");
+  if (b.R < NA.minR || b.R > NA.maxR) return stop(`The SL would be ${Math.round(b.R / pip("XAUUSD"))} pips, too ${b.R > NA.maxR ? "far" : "close"}.`);
   const live = await livePrice("XAUUSD").catch(() => null);
-  if (live === null || (live - b.sl) * b.dir <= 0.3 * R) return tell([head, "", "👉 ⚪ <b>NO ENTRY</b>", live === null ? "No live price right now." : "Price is already too close to the SL."]);
-  const d = digits("XAUUSD"), sl = Number(b.sl.toFixed(d));
-  const now2 = (live - b.entry) * b.dir <= 0, entry = Number((now2 ? live : b.entry).toFixed(d)); // already back at the level: enter now
+  if (live === null) return now - b.at > 15 * 60000 ? stop("No live price right now.") : undefined;
+  if ((live - sl0) * dir <= 0.3 * b.R) return stop("Price is already too close to the SL.");
+  st.done = true;
+  const { error } = await save(); // first, so it can't be sent twice
+  if (error) return;
+  const d = digits("XAUUSD"), sl = Number(sl0.toFixed(d)), now2 = (live - entry0) * dir <= 0, entry = Number((now2 ? live : entry0).toFixed(d)); // already back at the level: enter now
   await db.from("signals").insert({ id: crypto.randomUUID(), data: {
-    kind: "Scalping", sym: "XAUUSD", dir: b.dir, entry, sl, ...tpPlan("XAUUSD", b.dir, entry, sl), order: now2 ? "instant" : "limit", pending: !now2, expire: NA.expire, life: NA.life,
-    news: "after", newsAt: t0, trial: true, note: "🤖 MEEGO AI · News: M5 closed outside the news candle with the H1 trend, entry on the retest",
+    kind: "Scalping", sym: "XAUUSD", dir, entry, sl, ...tpPlan("XAUUSD", dir, entry, sl), order: now2 ? "instant" : "limit", pending: !now2, expire: NA.expire, life: NA.life,
+    news: "after", newsAt: t0, trial: true, note: `🤖 MEEGO AI · After ${keys.join(" + ")}: ${st.txt}. M15 candle, H1 trend and breakout agree, entry on the retest`,
     status: "running", auto: true, time: Date.now(), src: srcNow(), closedAt: null } });
 }
 async function newsAlert() {
@@ -1243,7 +1251,7 @@ async function newsAlert() {
     ...(go ? [`👉 ${callTxt(dir)}`, "Signal below. The spread gets wide at news time, so use a small lot."] : ["👉 ⚪ <b>WAIT</b> · no entry before the news", dir ? "The live price isn't available right now." : newsWait(call)]),
     "",
     "<i>A prediction is not a guarantee.</i>",
-  ], "🧪 After the news: MEEGO AI checks for a breakout + retest.");
+  ], "🧪 After the news: MEEGO AI checks the number, M15 candle, H1 trend and retest.");
   if (!dir || !price || !a) return;
   const risk = 1.2 * a, d = digits("XAUUSD"), e0 = Number(price.toFixed(d)), sl0 = Number((price - dir * risk).toFixed(d));
   const score = conf.startsWith("Strong") ? 7 : 5;
