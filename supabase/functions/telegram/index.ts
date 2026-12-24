@@ -195,10 +195,10 @@ function signalText(s, title, live) {
   if (s.order === "limit" && s.status === "running") {
     lines.push(s.pending ? `⏳ Pending · waiting for price to reach entry (cancelled after ${s.expire ?? LIMIT.expire}h)` : `⚡ Entry triggered${s.filled ? ` at ${myTime(s.filled)}` : ""}`);
   }
-  if (s.pending && Number.isFinite(live)) lines.push(`Now: <code>${px(live, s.sym)}</code> · updated ${myTime()}`);
+  if (s.pending && Number.isFinite(live)) lines.push(`Now: <code>${px(live, s.sym)}</code> · updated ${myTime()}:${new Date().toISOString().slice(17, 19)}`);
   else if (Number.isFinite(live)) {
     const p = Math.round(((live - s.entry) * s.dir) / pip(s.sym));
-    lines.push(p >= 0 ? `🟢 Running pips: <b>+${p}</b>` : `🔴 Floating pips: <b>${p}</b>`, `Now: <code>${px(live, s.sym)}</code> · updated ${myTime()}`);
+    lines.push(p >= 0 ? `🟢 Running pips: <b>+${p}</b>` : `🔴 Floating pips: <b>${p}</b>`, `Now: <code>${px(live, s.sym)}</code> · updated ${myTime()}:${new Date().toISOString().slice(17, 19)}`);
   }
   if (s.status && s.status !== "running") lines.push(resultLine(s));
   if (s.note) lines.push("", `📝 ${esc(s.note)}`);
@@ -291,14 +291,27 @@ async function cmdSignal(chatId, a, kind) {
   ]);
   if (!list.length && a.admin && /^(Scalping|Intraday|Swing)$/.test(kind)) return sendMap(chatId, kind); // no setup yet: the zones the bot is waiting at
   if (!list.length) return send(chatId, TRIAL.includes(kind) && !a.admin ? `No ${kind.toLowerCase()} signal right now. Auto ${kind.toLowerCase()} signals are paused while we re-test the setup.${kind === "Scalping" ? " News signals still come here." : kind === "Intraday" ? " The 9:59 AM setup still comes here." : ""}` : kindOf(kind).none);
-  const prices = {};
+  const prices = { now: true };
   for (const s of list.slice(0, 3)) await sendLive(chatId, s, kindOf(kind).title, await priceOf(s.sym, prices));
 }
-/* ---------- live signal messages: pips update every 5 minutes, plus a Refresh button ---------- */
+/* ---------- live signal messages: pips follow the broker's price every time the EA sends it (about 30 s), else every 5 minutes, plus a Refresh button ---------- */
 const LIVE_KB = (id) => ({ inline_keyboard: [[{ text: "🔄 Refresh", callback_data: `lv|${id}` }]] });
 async function priceOf(sym, cache = {}) {
-  if (!(sym in cache)) cache[sym] = (await candles(sym, "1min").catch(() => [])).slice(-1)[0]?.c;
+  if (!(sym in cache)) cache[sym] = await showPrice(sym, cache.now).catch(() => null) ?? (await candles(sym, "1min").catch(() => [])).slice(-1)[0]?.c;
   return cache[sym];
+}
+// The price for the pips in a message: the broker's live price, or (now = someone asked for it) Twelve Data's, at most one call a minute because its daily calls are limited
+async function showPrice(sym, now) {
+  if (sym === "XAUUSD" && (await goldSource()) === FEED) {
+    const { data } = await db.from("price_cache").select("data").eq("key", `${FEED}|XAU/USD|price`).maybeSingle(), p = data?.data;
+    if (p && Date.now() - p.at < 75000) return (p.bid + p.ask) / 2;
+  }
+  if (!now) return null;
+  const key = `LIVE|${sym}`, { data } = await db.from("price_cache").select("data").eq("key", key).maybeSingle(), old = data?.data;
+  if (old && Date.now() - old.at < 60000) return old.price;
+  const price = await tdPrice(sym);
+  if (price !== null) await db.from("price_cache").upsert({ key, data: { price, at: Date.now() }, fetched_at: new Date().toISOString() });
+  return price;
 }
 async function sendLive(chatId, s, title, price) {
   const r = await send(chatId, signalText(s, title, price), { reply_markup: LIVE_KB(s.id) });
@@ -308,7 +321,8 @@ async function sendLive(chatId, s, title, price) {
 async function editLive(row, s, cache) {
   const running = s.status === "running";
   const r = await tg("editMessageText", { chat_id: row.chat_id, message_id: row.message_id, text: signalText(s, row.title, running ? await priceOf(s.sym, cache) : undefined), parse_mode: "HTML", disable_web_page_preview: true, reply_markup: running ? LIVE_KB(s.id) : { inline_keyboard: [] } });
-  const gone = !r.ok && !/not modified/i.test(String(r.description));
+  if (!r.ok && (r.error_code === 429 || /too many requests/i.test(String(r.description)))) return false; // Telegram says slow down: keep the message, try again later
+  const gone = !r.ok && r.error_code >= 400 && r.error_code < 500 && !/not modified/i.test(String(r.description)); // a hiccup at Telegram doesn't end the updates
   if (!running || gone || Date.now() - new Date(row.created_at).getTime() > 7 * 86400000) await db.from("tg_live").delete().eq("chat_id", row.chat_id).eq("message_id", row.message_id);
 }
 async function refreshLive() {
@@ -321,9 +335,33 @@ async function refreshLive() {
   for (const row of rows) {
     const s = byId[row.signal_id];
     if (!s) { await db.from("tg_live").delete().eq("chat_id", row.chat_id).eq("message_id", row.message_id); continue; }
-    await editLive(row, s, cache);
+    if (await editLive(row, s, cache) === false) return;
     await new Promise((r) => setTimeout(r, 40));
   }
+}
+// A new broker price has arrived: update the running messages. 5 at a time, at most 20 a second and 20 seconds; with more messages than that the next price goes on where this one stopped
+async function liveTick() {
+  const start = Date.now(), { data: c } = await db.from("app_settings").select("value").eq("key", "live_tick").maybeSingle();
+  let st = {}; try { st = JSON.parse(c?.value || "{}"); } catch (_) { st = {}; }
+  if (start - (st.at || 0) < 8000 || start < (st.until || 0)) return; // just done, or still busy
+  const { data } = await db.from("tg_live").select("*").order("created_at", { ascending: true }).limit(2000), rows = data ?? [];
+  if (!rows.length) return;
+  const save = (v) => db.from("app_settings").upsert({ key: "live_tick", value: JSON.stringify(v) });
+  let i = (st.i || 0) < rows.length ? st.i || 0 : 0, n = 0, wait = 0;
+  await save({ at: start, until: start + 25000, i });
+  const cache = {};
+  while (n < rows.length && Date.now() - start < 20000) {
+    const part = rows.slice(i, i + 5);
+    const { data: sigs } = await db.from("signals").select("id,data").in("id", [...new Set(part.map((r) => r.signal_id))]); // read again for every part, so a signal that has just closed isn't shown as running
+    const byId = Object.fromEntries((sigs ?? []).map((r) => [r.id, { id: r.id, ...r.data }]));
+    const run = part.filter((r) => byId[r.signal_id]?.status === "running"), t = Date.now(); // finished ones are left to refreshLive
+    if (run.length) await priceOf(byId[run[0].signal_id].sym, cache);
+    const res = await Promise.all(run.map((r) => editLive(r, byId[r.signal_id], cache).catch(() => null)));
+    n += part.length; i += part.length; if (i >= rows.length) i = 0;
+    if (res.includes(false)) { wait = 60000; break; }
+    if (n < rows.length) await new Promise((r) => setTimeout(r, Math.max(0, 250 - (Date.now() - t))));
+  }
+  await save({ at: start, until: wait ? Date.now() + wait : 0, i });
 }
 /* ---------- economic news (USD events move XAUUSD and BTCUSD) ---------- */
 // The feed allows only a few requests, so the week's list is kept in app_settings (refreshed hourly by the scan)
@@ -2966,6 +3004,7 @@ async function brokerPrice(q) {
   const b = brokerOf(q.get("b")), bid = Number(q.get("bid")), ask = Number(q.get("ask")), age = Number(q.get("age"));
   if (!b || !(bid > 0) || !(ask >= bid) || ask - bid > 5 || !(age >= 0 && age < 120)) return;
   await db.from("price_cache").upsert({ key: `${b}|XAU/USD|price`, data: { bid, ask, at: Date.now() - age * 1000 }, fetched_at: new Date().toISOString() });
+  return b;
 }
 // Finished candles both sources have: how far apart they are, in pips. shift: hours that fit better than 0 = a clock problem
 function compareCandles(A, B, step, now) {
@@ -3021,7 +3060,7 @@ async function eaFeed(key, q) {
   if (!u) return txt("ERR|unknown key (send /ea in the bot)", 403);
   const a = { ...u, admin: !!u.is_admin, ...planOf(u) };
   if (!a.admin && !a.tier) return txt("ERR|plan ended (renew in the bot)", 403);
-  if (a.admin && q?.get("b")) await brokerPrice(q).catch((e) => console.error("broker price", e));
+  if (a.admin && q?.get("b") && await brokerPrice(q).catch((e) => console.error("broker price", e)) === FEED) EdgeRuntime.waitUntil(liveTick().catch((e) => console.error("live tick", e)));
   const { data } = await db.from("signals").select("id,data").order("updated_at", { ascending: false }).limit(150);
   const since = Date.now() - 72 * 3600000;
   const n = (v) => (Number.isFinite(Number(v)) ? String(Number(v)) : "0");
@@ -3161,7 +3200,7 @@ async function onCallback(q) {
     ]);
     if (!sig) return;
     const s = { id: sig.id, ...sig.data };
-    return editLive(row ?? { chat_id: chatId, message_id: msgId, title: kindOf(s.kind).title, created_at: new Date().toISOString() }, s, {});
+    return editLive(row ?? { chat_id: chatId, message_id: msgId, title: kindOf(s.kind).title, created_at: new Date().toISOString() }, s, { now: true });
   }
   if (kind === "plans") return showPlans(chatId); // Renew: choose a plan first, then the QR and account (admin, 24 Dec 2026)
   if (kind === "buy") return startPayment(chatId, x, a);
