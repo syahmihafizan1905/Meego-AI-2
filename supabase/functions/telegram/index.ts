@@ -156,6 +156,7 @@ function signalText(s, title, live) {
   ];
   const lg = lotGuide(s);
   if (lg) lines.push(lg);
+  if (s.setup === "PAT") lines.push(PAT_CHECK); // chart pattern signals (admin, 24 Dec 2026)
   if (s.score) lines.push(`Rating Setup: <b>${grade(s.score)}</b>`);
   if (s.order === "limit" && s.status === "running") {
     lines.push(s.pending ? `⏳ Pending · waiting for price to reach entry (cancelled after ${s.expire ?? LIMIT.expire}h)` : `⚡ Entry triggered${s.filled ? ` at ${myTime(s.filled)}` : ""}`);
@@ -2876,6 +2877,7 @@ async function sendMap(chatId, kind) {
 //   FORMING   = the last top / shoulder is done and price has turned, the line is not broken yet
 //   CONFIRMED = 1 full body candle, or 2 candles, closed beyond the line (patBreak)
 //   RETEST    = price came back to the broken line and a confirmation candle rejected it (patRetest)
+const PAT_CHECK = "⚠️ <b>Please Analysis Before Entry</b>"; // admin, 24 Dec 2026: on every chart pattern message and signal
 const PAT_ON = true, PAT_TF = [1, 3, 5, 15, 60, 240, 1440, 10080];
 // Timeframes per kind (admin, 24 Dec 2026): Scalping M1-M5, Intraday M15-H1, Swing H1, H4, D1, W1. M1-M5: the CONFIRMED message only (M1 alone ~47 a week).
 const PAT_SCALP_TF = [1, 3, 5];
@@ -3103,7 +3105,7 @@ function patternText(q, tf) {
       : q.brk >= 0 ? "✅ <b>" + W + " CONFIRMATION</b>\n" + (q.two ? "2 candles" : "1 full body candle") + " closed " + side + " " + b(q.neck) + (q.candle && !/full body/.test(q.candle) ? " (" + q.candle + ")" : "")
       : "⏳ <b>Forming, no confirmation yet</b>\nWait for 1 full body candle or 2 candles to close " + side + " " + b(q.neck),
     ...(q.react && !q.retest ? ["Reaction candle: " + q.react] : []), (q.brk >= 0 ? "📍 Price heading to " : "📍 If confirmed, price heads to ") + b(q.target) + " (" + Math.round(Math.abs(q.target - q.neck) / pip("XAUUSD")) + " pips from the line) · fails " + (down ? "above" : "below") + " " + b(q.stop), "",
-    "<i>" + (PAT_SCALP_TF.includes(tf) ? "Scalping timeframe: pattern info only, no signal." : q.retest ? "Retest only: the signal (if any) went out at the confirmation." : q.brk >= 0 ? "A 🧪 CHART PATTERN " + (down ? "SELL" : "BUY") + " signal follows when the stop fits the limits." : "A " + (down ? "SELL" : "BUY") + " signal goes out when it is confirmed.") + "</i>"].join("\n");
+    "<i>" + (PAT_SCALP_TF.includes(tf) ? "Scalping timeframe: pattern info only, no signal." : q.retest ? "Retest only: the signal (if any) went out at the confirmation." : q.brk >= 0 ? "A 🧪 CHART PATTERN " + (down ? "SELL" : "BUY") + " signal follows when the stop fits the limits." : "A " + (down ? "SELL" : "BUY") + " signal goes out when it is confirmed.") + "</i>", "", PAT_CHECK].join("\n");
 }
 // BUY / SELL when a pattern is confirmed (see PAT_SIG); the latest finished candle must be the confirmation candle
 async function patternSignal(all, c, q, tf) {
