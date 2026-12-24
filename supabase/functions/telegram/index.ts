@@ -95,7 +95,7 @@ const showRef = (k) => (/^-?\d+$/.test(k) ? `ID ${k}` : `@${k}`);
 const grade = (score) => ["D", "D+", "C", "C+", "B", "B+", "A", "A+"][Math.max(0, Math.min(7, Math.round(score) - 2))];
 const myTime = (t = Date.now()) => new Date(t + 8 * 3600000).toISOString().slice(11, 16); // Malaysia time
 // 3 take-profits, a third of the lot each: TP1 0.7x risk (50-100 pips), TP2 2x risk (100-200), TP3 3x risk (200-500).
-// After TP1 the SL moves to entry, after TP2 to TP1. Backtest: win rate (TP1 hit) 75% daily Swing, 69% news.
+// After TP1 the SL moves to entry (or +10 pips, see holdOn), after TP2 to TP1. Backtest: win rate (TP1 hit) 75% daily Swing, 69% news.
 const TP_PLAN = [[0.7, 50, 100], [2, 100, 200], [3, 200, 500]];
 // Swing targets follow the stop: TP1 1.5x the risk (at least 100 pips), TP2 2x, TP3 3x
 const SWING_TP = [[1.5, 100, Infinity], [2, 100, Infinity], [3, 100, Infinity]];
@@ -118,7 +118,7 @@ function resultLine(s) {
   if (s.status === "cancelled") return s.kind === "SOP" ? "🚫 <b>CANCELLED</b> · dashboard didn't line up within 60 minutes" : "🚫 <b>CANCELLED</b> · entry price not reached";
   const p = sigPips(s), n = s.tpHit || 0;
   const head = s.tps && s.status !== "closed"
-    ? (n >= 3 ? "🏆 <b>ALL TP HIT</b>" : n === 2 ? "✅ <b>TP2 HIT</b> · rest closed at TP1" : n === 1 ? "✅ <b>TP1 HIT</b> · rest closed at entry" : "❌ <b>HIT SL</b>")
+    ? (n >= 3 ? "🏆 <b>ALL TP HIT</b>" : n === 2 ? "✅ <b>TP2 HIT</b> · rest closed at TP1" : n === 1 ? "✅ <b>TP1 HIT</b> · rest closed at " + (s.hold === false ? `+${TP1_LOCK} pips` : "entry") : "❌ <b>HIT SL</b>")
     : s.status === "tp" ? "✅ <b>HIT TP</b>" : s.status === "sl" ? "❌ <b>HIT SL</b>" : s.status === "closed" ? "⏹ <b>CLOSED</b>" : "➖ <b>BREAKEVEN</b>";
   return `${head} · <b>${p > 0 ? "+" : ""}${p} pips</b>`;
 }
@@ -183,7 +183,7 @@ function signalText(s, title, live) {
       ? s.tps.map((t, i) => `TP${i + 1}: <code>${px(t, s.sym)}</code> (${pipsBetween(t, s.entry, s.sym)} pips)${(s.tpHit || 0) > i ? " ✅" : ""}`)
       : [`TP: <code>${px(s.tp, s.sym)}</code>`]),
     `SL: <code>${px(s.sl0 ?? s.sl, s.sym)}</code>${s.tps && s.sl !== (s.sl0 ?? s.sl) && s.status === "running" ? ` → moved to <code>${px(s.sl, s.sym)}</code>` : ""}`,
-    s.tps ? `Risk ${pipsBetween(s.entry, s.sl0 ?? s.sl, s.sym)} pips · close 1/3 at each TP · SL to entry after TP1` : `Target ${pipsBetween(s.tp, s.entry, s.sym)} pips · Risk ${pipsBetween(s.entry, s.sl, s.sym)} pips`,
+    s.tps ? `Risk ${pipsBetween(s.entry, s.sl0 ?? s.sl, s.sym)} pips · close 1/3 at each TP · after TP1: SL to entry or +${TP1_LOCK} pips` : `Target ${pipsBetween(s.tp, s.entry, s.sym)} pips · Risk ${pipsBetween(s.entry, s.sl, s.sym)} pips`,
   ];
   const lg = lotGuide(s);
   if (lg) lines.push(lg);
@@ -418,7 +418,7 @@ async function cmdStrategy(chatId) {
     "• SL 1.2× ATR M15 · TP ikut plan Scalping.",
     "",
     "<b>2. 🔁 Recovery</b>",
-    "• Bila news signal kena SL: ikut arah spike, entry limit di pullback 38%.",
+    "• Bila news signal kena SL: ikut arah spike, tunggu pullback 38%, lepas tu instant entry.",
     "• Lot sama, jangan besarkan.",
     "",
     "<b>🧪 News breakout + retest</b> (kau sahaja, trial)",
@@ -488,7 +488,7 @@ async function cmdStrategy(chatId) {
     "• ⚡ Scalping: TP1 50–100, TP2 100–200, TP3 200–500 pips.",
     "• 📈 Intraday: TP1 ≥ 100, TP2 ≥ 150, TP3 ≥ 200 pips.",
     "• ⭐ Swing: TP1 1.5R (≥ 100 pips), TP2 2R, TP3 3R.",
-    "• Bot kira: tutup 1/3 setiap TP, SL ke entry lepas TP1.",
+    "• Bot kira: tutup 1/3 setiap TP, SL ke entry atau +10 pips lepas TP1.",
     "• Had: Scalping 5/hari, Intraday 3/hari, Swing 2/hari, satu running setiap jenis.",
     "",
     "<b>🤖 EA 1.31</b>",
@@ -1058,6 +1058,14 @@ async function setStatus(s, status, exit) {
   const { id, ...data } = s;
   await db.from("signals").update({ data: { ...data, status, exit: exit ?? null, closedAt: Date.now() }, updated_at: new Date().toISOString() }).eq("id", id);
 }
+// After TP1 (admin, 25 Dec 2026, every setup): hold for TP2/TP3 with the SL at entry when the candle that hit TP1 closed beyond it AND the last 6 H1 candles moved our way;
+// otherwise the SL goes to entry +10 pips. 595 backtest trades that reached TP1: TP2 followed in 66% / 61% (first / second half) of the holds and 43% / 50% of the others.
+// The money is the same either way (68,302 pips with SL at entry, 68,354 with +10 for all); keeping the first SL was a little worse.
+const TP1_LOCK = 10; // pips
+function holdOn(s, bar, h1) {
+  const c = h1.filter((x) => x.t + 3600000 <= bar.t + 60000);
+  return c.length > 6 && (bar.c - s.tps[0]) * s.dir > 0 && (c.at(-1).c - c.at(-7).c) * s.dir > 0;
+}
 // Hit TP / Hit SL / time out for running auto signals
 async function watchSignals(list) {
   const bySym = {};
@@ -1065,7 +1073,7 @@ async function watchSignals(list) {
   for (const sigs of Object.values(bySym)) {
     const m1 = await candlesOf(sigs[0], "1min");
     if (!m1.length) continue;
-    let m15 = null;
+    let m15 = null, h1 = null;
     for (const s of sigs) {
       if (s.wait) { await setStatus(s, "cancelled"); continue; } // an old PR SOP signal that was still waiting
       let path = m1.filter((x) => x.t >= s.time);
@@ -1087,6 +1095,11 @@ async function watchSignals(list) {
             s.sl = s.tpHit === 1 ? s.entry : s.tps[s.tpHit - 2]; // TP1: SL to entry, TP2: SL to TP1
           }
           if (up) s.stageAt = x.t;
+          if (up && s.tpHit === 1) {
+            h1 ??= await candlesOf(s, "1h").catch(() => []);
+            s.hold = holdOn(s, x, h1);
+            if (!s.hold) s.sl = Number((s.entry + s.dir * TP1_LOCK * pip(s.sym)).toFixed(digits(s.sym)));
+          }
           if (s.tpHit >= 3) { hit = "tp"; break; }
           continue;
         }
@@ -3962,7 +3975,7 @@ async function onDbEvent(ev) {
     }
     if (ev.op === "UPDATE" && old && s.status === "running" && s.tps && (s.tpHit || 0) > (old.tpHit || 0)) {
       const n = s.tpHit, p = pipsBetween(s.tps[n - 1], s.entry, s.sym);
-      await broadcast(chats, `🔥 <b>TP${n}/${s.tps.length} HIT WITH +${p} PIPS</b> ${"✅".repeat(n)}\n${who}\n<b>Close Half and Secure Your Profit</b> · move SL to <b>${n === 1 ? "entry (breakeven)" : "TP1"}</b> <code>${px(s.sl, s.sym)}</code>`);
+      await broadcast(chats, `🔥 <b>TP${n}/${s.tps.length} HIT WITH +${p} PIPS</b> ${"✅".repeat(n)}\n${who}\n<b>Close Half and Secure Your Profit</b> · move SL to <b>${n > 1 ? "TP1" : s.hold === false ? `+${TP1_LOCK} pips` : "entry (breakeven)"}</b> <code>${px(s.sl, s.sym)}</code>${n > 1 || s.hold === undefined ? "" : s.hold ? "\n💪 <b>HOLD the rest</b> for TP2 / TP3: the momentum is still with us." : "\n🛡 <b>Protect the rest</b>: the momentum is weak, TP2 may not be reached."}`);
       return refreshLive();
     }
     if (ev.op === "UPDATE" && old && old.status !== s.status && ["tp", "sl", "be", "closed"].includes(s.status)) {
@@ -4040,7 +4053,7 @@ GOLD MATHS (check the numbers before you answer)
 THE SERVICE
 - Signals: Scalping, Intraday, and Priority Swing. Buttons: ⚡ Scalping, 📈 Intraday, ⭐ Swing show what is running; 🧭 Direction today's trend; 🖼 Chart Scanner reads a chart screenshot; 📊 History results; 📰 News important USD news; 👤 My plan plan and renewal; 🤖 MT5 EA the auto-copy EA.
 - __STATUS__
-- Signal messages: Entry, entry zone, TP1, TP2, TP3 and SL. Close 1/3 at each TP; after TP1 the SL goes to entry, so the rest should close around break-even at worst; after TP2 it goes to TP1. "Running pips" is the profit now, "Floating pips" a loss now.
+- Signal messages: Entry, entry zone, TP1, TP2, TP3 and SL. Close 1/3 at each TP; after TP1 the bot says which: HOLD (SL to entry, momentum is still good, aim for TP2/TP3) or PROTECT (SL to entry +10 pips, momentum is weak), so the rest should close around break-even at worst; after TP2 it goes to TP1. "Running pips" is the profit now, "Floating pips" a loss now.
 - Labels on some signals: AI Confidence = how often similar setups reached TP1 in past data, not a promise. Quality Setup A+ (best) to D comes from the same past data. Expected Move = how far similar trades usually went before the SL. Zone strength STRONGEST / STRONG / WEAK is about the zone only.
 - Plans: Basic, Pro and Ultimate have the SAME access; only the number of days and the price differ, see PRICES. Days left are kept when a member renews or changes plan. Renew: 👤 My plan > Renew > choose a plan > choose the payment method; the bot sends that QR and account number; pay the exact amount, send the receipt here, the admin approves. Never give a bank account number yourself.
 
