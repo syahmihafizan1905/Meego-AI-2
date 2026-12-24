@@ -138,6 +138,37 @@ function entryZone(s) {
 function lotGuide(s) {
   return `🛡 <b>Trade smart, protect your capital.</b> Always manage your risk: use a lot size you can afford to lose, always set a stop loss, and never chase or overtrade.`;
 }
+/* ---------- AI Confidence, Quality Setup and Expected Move (admin, 24 Dec 2026) ---------- */
+// All three come from the backtest (MT5 gold, up to 12 months for M3-H1, longer for H4 and up, 1402 trades of every setup, 3 pips spread), not from a guess:
+//   conf = chance to reach TP1 in %: how often that setup and timeframe did it (small samples pulled to the average of 42.6%) + the market around it now
+//   (with the D1 trend, stop 1-1.5x the H1 range, a strong last 6 hours, 8 PM - 4 AM MYT). grade = the same with the average result per trade.
+//   move = how far price went before the SL: half of the trades reached the first number, 1 in 4 the second one.
+// Built on the first half and tested on the second, unseen half: A+ 36 trades TP1 64% +2877 pips, A 79 56% +3011, B+ 115 44% -820, B 129 43% -1555,
+// C+ 120 30% -1600, C 99 32% -1562, D 123 35% -433. The other way round: A+ 67% +1846, A 55% +2754, B+ 41%, B 44%, C+ 37%, C 45%, D 37%.
+// Per setup|kind|timeframe: [trades, reached TP1, total R, move p50 in R, move p75 in R]
+const RATE = { "SND|Intraday|15": [50,27,9.2,1.15,4.05], "SND|Intraday|60": [7,2,-3.3,0.89,2.74], "SND|Swing|240": [8,4,2,0.99,2.49], "SNR|Scalping|3": [124,52,0.8,1.05,3.35], "SNR|Scalping|5": [88,36,-0.9,0.91,3.25], "SNR|Intraday|15": [38,18,12.7,1.09,3.58], "SNR|Intraday|60": [7,3,0.4,0.86,3.18], "SNR|Swing|240": [11,3,-2.3,0.88,2.05], "SNR|Swing|1440": [3,2,2.8,0.87,1.98], "REJ|Scalping|3": [433,168,-19.2,0.91,2.66], "REJ|Scalping|5": [211,100,28.2,1.01,3.3], "REJ|Intraday|15": [80,24,-23.4,0.68,2.05], "REJ|Intraday|60": [59,24,-0.2,0.9,2.46], "REJ|Swing|240": [25,10,2,0.74,2.49], "REJ|Swing|1440": [9,4,4.8,0.83,1.89], "QM|Intraday|15": [83,41,4.7,0.93,2.89], "CONT|Intraday|15": [37,16,-7.4,0.78,2.38], "PAT|Intraday|15": [67,37,2.2,1.11,2.88], "PAT|Intraday|60": [12,7,1,1.06,2.67], "PAT|Swing|60": [36,14,6.4,0.96,2.07], "PAT|Swing|240": [7,3,1.7,0.81,1.91], "PAT|Swing|1440": [6,2,-0.2,0.77,1.8], "PAT|Swing|10080": [1,0,-1,0.82,1.97] };
+const RATE_ALL = { m: 0.426, r: 0.015, am: 2.42, k: 40 }, RATE_CUT = [["A+", 22.6], ["A", 12.6], ["B+", 5.5], ["B", 0.6], ["C+", -6.1], ["C", -14.8]];
+function rateSetup(G, s, setup, kind, tf, at = Date.now()) {
+  const g = RATE[setup + "|" + kind + "|" + tf], risk = Math.abs(s.entry - (s.sl0 ?? s.sl)), R = RATE_ALL;
+  if (!g || !(risk > 0)) return {};
+  // trend of a timeframe for this direction: 2 = with it, 0 = mixed, -2 = against it (close and slope of the EMA 50)
+  const get = (m) => (G(m) || []).filter((x) => x.t + m * 60000 <= at), side = (v) => (v * s.dir > 0 ? 1 : -1);
+  const trend = (m) => { const c = get(m); if (c.length < 60) return 0; const e = ema(c.map((x) => x.c), 50), n = c.length - 1; return side(c[n].c - e[n]) + side(e[n] - e[n - 5]); };
+  const d1 = trend(1440), h = get(60), hr = (new Date(at).getUTCHours() + 8) % 24;
+  let a = d1 > 0 ? 3 : d1 < 0 ? -3 : 1;
+  if (d1 < 0 && trend(60) < 0 && trend(240) < 0) a -= 3;
+  if (h.length > 20) {
+    const A = h.slice(-14).reduce((t, x) => t + x.h - x.l, 0) / 14, k = risk / A, mom = (h[h.length - 1].c - h[h.length - 7].c) / A;
+    a += k >= 1 && k < 1.5 ? 8 : k >= 0.5 && k < 1 ? 2 : 0;
+    if (Math.abs(mom) >= 2) a += 5;
+  }
+  if (hr >= 20 || hr < 4) a += 4;
+  a -= R.am;
+  const conf = Math.max(20, Math.min(75, Math.round(((g[1] + R.k * R.m) / (g[0] + R.k)) * 100 + a))), q = ((g[2] + R.k * R.r) / (g[0] + R.k)) * 100 + 2 * a;
+  const p5 = (x) => Math.round((x * risk) / pip("XAUUSD") / 5) * 5;
+  return { conf, quality: (RATE_CUT.find((x) => q >= x[1]) || ["D"])[0], move: [p5(g[3]), p5(g[4])] };
+}
+const rateLines = (s) => (s.conf ? [`🤖 AI Confidence: <b>${s.conf}%</b> (chance to reach TP1)`, `⭐ Quality Setup: <b>${s.quality}</b>`, `📏 Expected Move: <b>${s.move[0]}-${s.move[1]} pips</b>`] : []);
 // live = current price (shown while the signal is running; the message is refreshed every 5 minutes)
 function signalText(s, title, live) {
   const word = s.dir > 0 ? "BUY" : "SELL", dot = s.dir > 0 ? "🟢" : "🔴";
@@ -157,8 +188,10 @@ function signalText(s, title, live) {
   const lg = lotGuide(s);
   if (lg) lines.push(lg);
   if (s.zq) lines.push(`Zone strength: ${ZQ_ICON[s.zq] || ""} <b>${s.zq}</b>`);
+  if (s.setup === "PAT" && s.pattern) lines.push(`📐 Pattern: <b>${esc(s.pattern)}</b>${s.ptf ? " " + MTF(s.ptf) : ""}`);
   if (s.setup === "PAT") lines.push(PAT_CHECK); // chart pattern signals (admin, 24 Dec 2026)
-  if (s.score) lines.push(`Rating Setup: <b>${grade(s.score)}</b>`);
+  lines.push(...rateLines(s));
+  if (s.score && !s.conf) lines.push(`Rating Setup: <b>${grade(s.score)}</b>`);
   if (s.order === "limit" && s.status === "running") {
     lines.push(s.pending ? `⏳ Pending · waiting for price to reach entry (cancelled after ${s.expire ?? LIMIT.expire}h)` : `⚡ Entry triggered${s.filled ? ` at ${myTime(s.filled)}` : ""}`);
   }
@@ -1532,7 +1565,7 @@ function sndOne(kind, G, used, kk) {
   // Swing 3+: 14 trades +1307 vs 19 trades +2512 without, not applied.
   if (!kk.lt && kind === "Intraday" && (s.opt || []).length < 3) return null;
   const tf = (x) => (x >= 1440 ? "D1" : x >= 240 ? "H4" : x >= 60 ? "H1" : "M" + x), k = { ...KX[kind], ...kk };
-  return { dir: s.dir, entry: s.entry, sl: s.sl, zkey: s.key, zone: [Number(s.z.bot.toFixed(2)), Number(s.z.top.toFixed(2))], order: "instant", ...(kind === "Swing" ? { life: k.life } : {}),
+  return { dir: s.dir, entry: s.entry, sl: s.sl, zkey: s.key, zone: [Number(s.z.bot.toFixed(2)), Number(s.z.top.toFixed(2))], order: "instant", zt: k.zt, ...(kind === "Swing" ? { life: k.life } : {}),
     zq: zoneGrade(s.z), ...(s.mss ? { mss: { v: Number(s.mss.v.toFixed(2)), t: s.mss.t, tf: tf(k.lt) } } : {}),
     note: `🤖 MEEGO AI · ${s.dir > 0 ? "Demand" : "Supply"} zone ${tf(k.zt)} ${s.z.bot.toFixed(2)} - ${s.z.top.toFixed(2)} · ${s.opt.map((x) => (x === "MSS" ? "MSS " + tf(k.lt) : x)).join(" + ")} · ${zoneQuality(s)}` };
 }
@@ -1706,6 +1739,7 @@ async function snrScan(sym, G, all, kind) {
   if (rp < kk.min || rp > kk.max) return;
   for (const f of ["entry", "sl"]) s[f] = Number(s[f].toFixed(d));
   Object.assign(s, tpPlan(sym, s.dir, s.entry, s.sl, kind === "Swing" ? SWING_TP : kind === "Intraday" ? INTRADAY_TP : TP_PLAN));
+  Object.assign(s, rateSetup(G, s, "SNR", kind, kk.bt));
   await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, ...s, status: "running", auto: true, trial: true, time: Date.now(), src: srcNow(), closedAt: null } });
 }
 /* ---------- SNR rejection / bounce (gold), admin-only trial ---------- */
@@ -1781,6 +1815,7 @@ async function rejScan(sym, G, all, kind) {
   if (rp < kk.min || rp > kk.max) return;
   for (const f of ["entry", "sl"]) s[f] = Number(s[f].toFixed(d));
   Object.assign(s, tpPlan(sym, s.dir, s.entry, s.sl, kind === "Swing" ? SWING_TP : kind === "Intraday" ? INTRADAY_TP : TP_PLAN));
+  Object.assign(s, rateSetup(G, s, "REJ", kind, kk.bt));
   await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, ...s, status: "running", auto: true, trial: true, time: Date.now(), src: srcNow(), closedAt: null } });
 }
 /* ---------- Zone King + compression (gold M30), admin-only trial ---------- */
@@ -1925,7 +1960,7 @@ async function cqScan(sym, G, all, setup) {
     for (const f of ["entry", "sl"]) s[f] = Number(s[f].toFixed(d));
     const lv = Number(q.lvl.toFixed(d)), cont = setup === "CONT"; // both enter at market after the confirmation candle
     await db.from("signals").insert({ id: crypto.randomUUID(), data: {
-      kind: "Intraday", sym, ...s, ...tpPlan(sym, s.dir, s.entry, s.sl, CQ_TP), zkey: q.key, level: lv,
+      kind: "Intraday", sym, ...s, ...tpPlan(sym, s.dir, s.entry, s.sl, CQ_TP), ...rateSetup(G, s, setup, "Intraday", CQ.tf), zkey: q.key, level: lv,
       order: "instant", life: CQ.life, setup, trial: true, auto: true, ...(cont ? { bt: q.bt, rt: q.rt, first: first.id ?? null } : {}),
       note: cont
         ? `🤖 MEEGO AI · Continuation M15: trend ${s.dir > 0 ? "HH + HL" : "LL + LH"}, last swing ${s.dir > 0 ? "high" : "low"} ${lv} broken, retested and holding · second entry after the ${first.setup === "SNR" ? "SNR breakout" : first.setup === "REJ" ? "SNR rejection" : first.setup === "QM" ? "QM" : "S&D"} ${s.dir > 0 ? "BUY" : "SELL"} at ${px(first.entry, sym)} (TP${first.tpHit} hit)`
@@ -2024,6 +2059,7 @@ async function autoScan() {
       } else s.order = "instant";
       for (const k of ["entry", "sl"]) s[k] = Number(s[k].toFixed(digits(sym)));
       Object.assign(s, tpPlan(sym, s.dir, s.entry, s.sl, own && kind === "Swing" ? SWING_TP : snd && kind === "Intraday" ? INTRADAY_TP : TP_PLAN));
+      if (snd && s.zt) Object.assign(s, rateSetup(sndG, s, "SND", kind, s.zt));
       await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, ...s, status: "running", auto: true, ...(TRIAL.includes(kind) ? { trial: true } : {}), time: Date.now(), src: srcNow(), closedAt: null } });
     }
     if (snd) for (const kind of ["Swing", "Scalping", "Intraday"]) await snrScan(sym, sndG, all, kind).catch((e) => console.error("SNR breakout failed", kind, e));
@@ -3204,35 +3240,62 @@ function patternSvg(c, q, tf) {
   s += '<rect x="' + (W - 14 - bw) + '" y="14" width="' + bw + '" height="28" rx="6" fill="' + (q.brk >= 0 ? ink : "#2a2f3a") + '"/>' + text(W - 14 - bw / 2, 33, 13, q.brk >= 0 ? K.bg : K.line, state, 'font-weight="bold" text-anchor="middle"');
   return s + "</svg>";
 }
-function patternText(q, tf) {
+function patternText(q, tf, foot) {
   const b = (v) => "<code>" + px(v, "XAUUSD") + "</code>", down = q.dir < 0, side = down ? "below" : "above", W = down ? "BEARISH" : "BULLISH";
   return ["📐 <b>" + q.name + "</b> · XAUUSD " + MTF(tf), (down ? "🔴 Bearish " : "🟢 Bullish ") + q.type + " pattern", "",
     q.retest ? "✅✅ <b>" + W + " RETEST CONFIRMATION</b>\nPrice broke " + b(q.neck) + ", came back to the line and was rejected: " + q.retestCandle
       : q.brk >= 0 ? "✅ <b>" + W + " CONFIRMATION</b>\n" + (q.two ? "2 candles" : "1 full body candle") + " closed " + side + " " + b(q.neck) + (q.candle && !/full body/.test(q.candle) ? " (" + q.candle + ")" : "")
       : "⏳ <b>Forming, no confirmation yet</b>\nWait for 1 full body candle or 2 candles to close " + side + " " + b(q.neck),
     ...(q.react && !q.retest ? ["Reaction candle: " + q.react] : []), (q.brk >= 0 ? "📍 Price heading to " : "📍 If confirmed, price heads to ") + b(q.target) + " (" + Math.round(Math.abs(q.target - q.neck) / pip("XAUUSD")) + " pips from the line) · fails " + (down ? "above" : "below") + " " + b(q.stop), "",
-    "<i>" + (PAT_SCALP_TF.includes(tf) ? "Scalping timeframe: pattern info only, no signal." : q.retest ? "Retest only: the signal (if any) went out at the confirmation." : q.brk >= 0 ? "A 🧪 CHART PATTERN " + (down ? "SELL" : "BUY") + " signal follows when the stop fits the limits." : "A " + (down ? "SELL" : "BUY") + " signal goes out when it is confirmed.") + "</i>", "", PAT_CHECK].join("\n");
+    "<i>" + (foot ? foot : PAT_SCALP_TF.includes(tf) ? "Scalping timeframe: pattern info only, no signal." : q.retest ? "Retest only: the signal (if any) went out at the confirmation." : q.brk >= 0 ? "A 🧪 CHART PATTERN " + (down ? "SELL" : "BUY") + " signal follows when the stop fits the limits." : "A " + (down ? "SELL" : "BUY") + " signal goes out when it is confirmed.") + "</i>", "", PAT_CHECK].join("\n");
 }
-// BUY / SELL when a pattern is confirmed (see PAT_SIG); the latest finished candle must be the confirmation candle
-async function patternSignal(all, c, q, tf) {
-  if (q.brk < 0 || q.retest || q.age !== 0 || PAT_SCALP_TF.includes(tf)) return;
+// Entry, SL and TPs of a confirmed pattern, from the confirmation candle (same rule as the signal). The candles after it show what is already hit.
+const patKind = (tf, risk) => (tf < 60 || (tf === 60 && risk <= PAT_K.Intraday.max) ? "Intraday" : "Swing");
+function patternPlan(c, q, tf, G) {
+  if (q.brk < 0 || PAT_SCALP_TF.includes(tf)) return null;
+  const n = q.brk, d = q.dir, w = c.slice(Math.max(0, n - 13), n + 1), A = w.reduce((t, x) => t + x.h - x.l, 0) / w.length, last = c.slice(Math.max(0, n - 2), n + 1);
+  const s = { sym: "XAUUSD", dir: d, order: "instant", entry: Number(c[n].c.toFixed(2)), sl: Number((d > 0 ? Math.min(...last.map((x) => x.l)) - 0.3 * A : Math.max(...last.map((x) => x.h)) + 0.3 * A).toFixed(2)) };
+  const risk = Math.abs(s.entry - s.sl) / pip("XAUUSD"), kind = patKind(tf, risk), k = { ...PAT_K[kind], ...(PAT_K[tf] || {}) };
+  if (risk < k.min || risk > k.max) return { risk: Math.round(risk), k };
+  Object.assign(s, tpPlan("XAUUSD", d, s.entry, s.sl, kind === "Swing" ? SWING_TP : INTRADAY_TP), { kind, status: "running", setup: "PAT", pattern: q.name, ptf: tf });
+  if (G) Object.assign(s, rateSetup(G, s, "PAT", kind, tf, c[n].t + tf * 60000));
+  for (const x of c.slice(n + 1)) {
+    if ((d > 0 ? x.l : x.h) * d <= s.sl * d) { s.status = "sl"; break; }
+    while (s.tpHit < 3 && (d > 0 ? x.h : x.l) * d >= s.tps[s.tpHit] * d) { s.tpHit++; s.sl = s.tpHit === 1 ? s.entry : s.tps[s.tpHit - 2]; }
+    if (s.tpHit >= 3) { s.status = "tp"; break; }
+  }
+  return { s };
+}
+// The caption under the pattern picture, in the format of a signal (admin, 24 Dec 2026). sent = the live signal message follows.
+function patternCaption(c, q, tf, G, sent) {
+  const plan = sent ? null : patternPlan(c, q, tf, G);
+  if (!plan) return patternText(q, tf, sent ? "📡 The signal with Entry, TP and SL is in the next message." : "");
+  if (!plan.s) return patternText(q, tf, `No setup: the stop is ${plan.risk} pips (allowed ${plan.k.min}-${plan.k.max}).`);
+  const s = plan.s, state = q.retest ? "✅✅ RETEST CONFIRMED" : "✅ CONFIRMED";
+  const body = signalText(s, `📐 ${q.name} · ${MTF(tf)} · ${s.kind.toUpperCase()}`).split("\n").filter((x) => !/^📐 Pattern:|Trade smart/.test(x)).join("\n");
+  return body.replace(" · INSTANT ENTRY", "").replace("\n\nEntry:", `\n${state}\n\nEntry:`).replace("\n\n" + DISCLAIMER, `\n📍 Pattern target: <code>${px(q.target, "XAUUSD")}</code>\n\n<i>Levels from the confirmation candle. Not tracked as a live signal.</i>`);
+}
+// BUY / SELL when a pattern is confirmed (see PAT_SIG); the latest finished candle must be the confirmation candle.
+// Returns the signal to save (after the picture is sent), or null.
+async function patternSignal(all, c, q, tf, G) {
+  if (q.brk < 0 || q.retest || q.age !== 0 || PAT_SCALP_TF.includes(tf)) return null;
   const n = c.length - 1, d = q.dir, A = c.slice(-14).reduce((t, x) => t + x.h - x.l, 0) / 14, last = c.slice(-3);
   const s = { dir: d, entry: c[n].c, sl: d > 0 ? Math.min(...last.map((x) => x.l)) - 0.3 * A : Math.max(...last.map((x) => x.h)) + 0.3 * A };
-  const rp0 = Math.abs(s.entry - s.sl) / pip("XAUUSD"), kind = tf < 60 ? "Intraday" : tf === 60 && rp0 <= PAT_K.Intraday.max ? "Intraday" : "Swing", k = { ...PAT_K[kind], ...(PAT_K[tf] || {}) };
-  if (!PAT_SIG[kind]) return;
+  const kind = patKind(tf, Math.abs(s.entry - s.sl) / pip("XAUUSD")), k = { ...PAT_K[kind], ...(PAT_K[tf] || {}) };
+  if (!PAT_SIG[kind]) return null;
   const zkey = "P" + tf + "|" + q.key, mine = all.filter((x) => x.setup === "PAT" && x.kind === kind && !x.test);
-  if (all.some((x) => x.zkey === zkey) || mine.some((x) => x.status === "running")) return;
-  if (Date.now() - Math.max(0, ...mine.map((x) => x.closedAt || x.time)) < k.cool * 3600000) return;
-  if (mine.filter((x) => x.time >= Date.now() - 86400000).length >= k.day) return;
-  if (!(await reprice(s, "XAUUSD"))) return;
+  if (all.some((x) => x.zkey === zkey) || mine.some((x) => x.status === "running")) return null;
+  if (Date.now() - Math.max(0, ...mine.map((x) => x.closedAt || x.time)) < k.cool * 3600000) return null;
+  if (mine.filter((x) => x.time >= Date.now() - 86400000).length >= k.day) return null;
+  if (!(await reprice(s, "XAUUSD"))) return null;
   const rp = Math.abs(s.entry - s.sl) / pip("XAUUSD");
-  if (rp < k.min || rp > k.max) return;
+  if (rp < k.min || rp > k.max) return null;
   for (const f of ["entry", "sl"]) s[f] = Number(s[f].toFixed(2));
-  await db.from("signals").insert({ id: crypto.randomUUID(), data: {
-    kind, sym: "XAUUSD", ...s, ...tpPlan("XAUUSD", d, s.entry, s.sl, kind === "Swing" ? SWING_TP : INTRADAY_TP), zkey, setup: "PAT", pattern: q.name, ptf: tf,
+  return {
+    kind, sym: "XAUUSD", ...s, ...tpPlan("XAUUSD", d, s.entry, s.sl, kind === "Swing" ? SWING_TP : INTRADAY_TP), ...rateSetup(G, s, "PAT", kind, tf), zkey, setup: "PAT", pattern: q.name, ptf: tf,
     level: Number(q.neck.toFixed(2)), target: Number(q.target.toFixed(2)), order: "instant", life: k.life, trial: true, auto: true,
     note: `🤖 MEEGO AI · Chart pattern ${q.name} ${MTF(tf)} confirmed: ${q.two ? "2 candles" : "1 full body candle"} closed ${d > 0 ? "above" : "below"} ${q.neck.toFixed(2)} · pattern target ${q.target.toFixed(2)}`,
-    status: "running", time: Date.now(), src: srcNow(), closedAt: null } });
+    status: "running", src: srcNow(), closedAt: null };
 }
 // D1 and W1 from Twelve Data (2000 H1 candles only make ~87 daily ones); finished candles only
 async function patternBig() {
@@ -3240,15 +3303,16 @@ async function patternBig() {
   for (const [tf, iv] of [[1440, "1day"], [10080, "1week"]]) out[tf] = (await tdCandles("XAUUSD", iv).catch(() => [])).filter((x) => x.t + tf * 60000 <= now).slice(-400);
   return out;
 }
-async function sendPattern(chats, c, q, tf) {
+async function sendPattern(chats, c, q, tf, G, sent) {
+  const caption = patternCaption(c, q, tf, G, sent);
   const fontBuffers = await resvgFonts();
   const png = new Resvg(patternSvg(c, q, tf), { font: { fontBuffers, defaultFontFamily: "DejaVu Sans", loadSystemFonts: false }, fitTo: { mode: "width", value: 1280 } }).render().asPng();
   for (const id of chats) {
     const fd = new FormData();
-    fd.append("chat_id", String(id)); fd.append("caption", patternText(q, tf)); fd.append("parse_mode", "HTML");
+    fd.append("chat_id", String(id)); fd.append("caption", caption); fd.append("parse_mode", "HTML");
     fd.append("photo", new Blob([png], { type: "image/png" }), "pattern.png");
     const r = await (await fetch(`https://api.telegram.org/bot${TOKEN}/sendPhoto`, { method: "POST", body: fd })).json().catch(() => ({}));
-    if (!r.ok) await send(id, patternText(q, tf));
+    if (!r.ok) await send(id, caption);
   }
 }
 // Every scan: each pattern is sent once when it forms, once when it is confirmed and once on a confirmed retest (admins only)
@@ -3271,8 +3335,9 @@ async function patternScan(G, all = []) {
   await db.from("app_settings").upsert({ key: "pattern_seen", value: JSON.stringify(seen) }); // before sending, so a slow send is never repeated
   const chats = await adminIds();
   for (const [c, q, tf] of out) {
-    await sendPattern(chats, c, q, tf);
-    await patternSignal(all, c, q, tf).catch((e) => console.error("pattern signal failed", e));
+    const sig = await patternSignal(all, c, q, tf, G).catch((e) => { console.error("pattern signal failed", e); return null; });
+    await sendPattern(chats, c, q, tf, G, !!sig).catch((e) => console.error("pattern picture failed", e));
+    if (sig) { const time = Date.now(); await db.from("signals").insert({ id: crypto.randomUUID(), data: { ...sig, time } }); all.push({ ...sig, time }); }
   }
 }
 // /pattern: what is on the chart right now · /pattern on | off: the automatic messages
@@ -3283,7 +3348,7 @@ async function cmdPattern(chatId, opt) {
   }
   const G = sndCandles("XAUUSD", await candles("XAUUSD", "1min"), await candles("XAUUSD", "15min"), await candles("XAUUSD", "1h")), big = await patternBig(), found = PAT_TF.map((tf) => { const c = tf >= 1440 ? big[tf] : G(tf); return [c, c && c.length >= 80 ? findPattern(c) : null, tf]; }).filter((x) => x[1]);
   if (!found.length) return send(chatId, "📐 No chart pattern on M1 to W1 right now. I'll send one when it appears.\n\n<code>/pattern off</code> stops the automatic messages.");
-  for (const [c, q, tf] of found) await sendPattern([chatId], c, q, tf);
+  for (const [c, q, tf] of found) await sendPattern([chatId], c, q, tf, G);
 }
 
 /* ---------- broadcasts (new signal, Hit TP/SL, daily reminders) ---------- */
