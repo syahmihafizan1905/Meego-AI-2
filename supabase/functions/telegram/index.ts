@@ -3171,17 +3171,26 @@ function patternSvg(c, q, tf) {
   }).join("");
   s += '<path d="' + path + " L" + x(stopAt) + " " + y(q.lineAt(stopAt)) + " L" + x(pts[q.type === "reversal" || q.round ? 0 : 1][0]) + " " + y(q.lineAt(pts[q.type === "reversal" || q.round ? 0 : 1][0])) + ' Z" fill="' + ink + '" fill-opacity="' + (!q.side && (q.type === "reversal" || q.round) ? 0.13 : 0) + '"/>';
   if (q.side) { const a = q.lineFrom, z = stopAt, b = q.sideFrom; s += '<path d="M' + [[a, q.lineAt(a)], [b, q.side(b)], [z, q.side(z)], [z, q.lineAt(z)]].map(([i, v]) => x(i) + " " + y(v)).join(" L") + ' Z" fill="' + ink + '" fill-opacity="0.1"/>'; }
+  // circles on the tops / bottoms of the pattern (admin, 24 Dec 2026): the named points, or every touch of the lines; the fill lies behind the candles
+  const ringAt = (q.tags.length ? q.tags.map(([j]) => j) : q.pts.map((_, j) => j).filter((j) => j > 0 || /WEDGE/.test(q.name))), rx = ringAt.map((j) => [x(q.pts[j].i), y(q.pts[j].v)]);
+  let near2 = Infinity; rx.forEach((A, i) => rx.slice(i + 1).forEach((B) => { near2 = Math.min(near2, Math.hypot(A[0] - B[0], A[1] - B[1])); }));
+  const rr = +Math.max(9, Math.min(q.tags.length ? 21 : 15, near2 * 0.46)).toFixed(1), rings = ringAt.map((j, i) => ({ j, x: rx[i][0], y: +(rx[i][1] + (q.pts[j].top ? 0.3 : -0.3) * rr).toFixed(1) }));
+  for (const o of rings) s += '<circle cx="' + o.x + '" cy="' + o.y + '" r="' + rr + '" fill="#a8550f" fill-opacity="0.45"/>';
   const w = Math.max(1.4, step * 0.64);
   list.forEach((k, j) => { const a = x(j + from), col = k.c >= k.o ? K.up : K.dn; s += line(a, y(k.h), a, y(k.l), col, 1, 'stroke-opacity="0.85"') + '<rect x="' + (a - w / 2).toFixed(1) + '" y="' + Math.min(y(k.o), y(k.c)) + '" width="' + w.toFixed(1) + '" height="' + Math.max(1, Math.abs(y(k.o) - y(k.c))).toFixed(1) + '" fill="' + col + '" fill-opacity="0.85"/>'; });
   s += dash(q.lineFrom, q.lineAt, nx) + (q.side ? dash(q.sideFrom, q.side, stopAt) : "");
   s += '<path d="' + path + '" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>';
-  P.slice(0, -1).forEach(([a, b]) => { s += '<circle cx="' + a + '" cy="' + b + '" r="4" fill="' + K.bg + '" stroke="#ffffff" stroke-width="2"/>'; });
+  if (/SHOULDERS/.test(q.name)) s += line(rx[0][0], rx[0][1], rx[2][0], rx[2][1], "#d9d5ea", 1.8); // shoulder to shoulder
+  for (const o of rings) s += '<circle cx="' + o.x + '" cy="' + o.y + '" r="' + rr + '" fill="none" stroke="#d9d5ea" stroke-width="2.6"/>';
+  P.slice(0, -1).forEach(([a, b], i) => { if (!ringAt.includes(i)) s += '<circle cx="' + a + '" cy="' + b + '" r="4" fill="' + K.bg + '" stroke="#ffffff" stroke-width="2"/>'; });
   const halo = 'font-weight="bold" stroke="' + K.bg + '" stroke-width="4" paint-order="stroke" text-anchor="middle"';
   for (const [j, word] of q.tags) { // above / below every candle the word covers
     const z = q.pts[j], half = Math.ceil((word.length * 4.8) / step), near = c.slice(Math.max(0, z.i - half), z.i + half + 1);
-    s += text(Math.max(60, x(z.i)), z.top ? Math.max(T - 4, y(Math.max(...near.map((k) => k.h))) - 12) : y(Math.min(...near.map((k) => k.l))) + 22, 13, "#ffffff", word, halo);
+    s += text(Math.max(60, x(z.i)), z.top ? Math.max(T - 4, Math.min(y(Math.max(...near.map((k) => k.h))) - 12, y(z.v) - 0.7 * rr - 8)) : Math.max(y(Math.min(...near.map((k) => k.l))) + 22, y(z.v) + 0.7 * rr + 17), 13, "#ffffff", word, halo);
   }
-  const mark = (i, word) => { const up = d > 0, yy = up ? y(c[i].l) + 12 : y(c[i].h) - 12, k = up ? 9 : -9; s += '<path d="M' + x(i) + " " + yy + " L" + (x(i) - 7) + " " + (yy + k) + " L" + (x(i) + 7) + " " + (yy + k) + ' Z" fill="' + ink + '"/>' + text(Math.min(x(i), W - R - 44), yy + (up ? 26 : -16), 12, ink, word, halo); };
+  const mark = (i, word) => { const up = d > 0, yy = up ? y(c[i].l) + 12 : y(c[i].h) - 12, k = up ? 9 : -9; const tx = Math.min(x(i), W - R - 44); let ty = yy + (up ? 26 : -16);
+    for (const o of rings) if (Math.abs(o.x - tx) < rr + 30 && Math.abs(ty - 4 - o.y) < rr + 9) ty = +(o.y + (up ? rr + 17 : -rr - 8)).toFixed(1); // the word stays clear of the circles
+    s += '<path d="M' + x(i) + " " + yy + " L" + (x(i) - 7) + " " + (yy + k) + " L" + (x(i) + 7) + " " + (yy + k) + ' Z" fill="' + ink + '"/>' + text(tx, ty, 12, ink, word, halo); };
   if (q.brk >= 0) mark(q.brk, q.retest && x(q.retest) - x(q.brk) < 62 ? "" : "BREAK");
   if (q.retest) mark(q.retest, "RETEST");
   // where price is heading: an arrow from the line to the pattern target (dashed while FORMING), the target on the price axis
