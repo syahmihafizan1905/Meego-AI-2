@@ -177,6 +177,9 @@ function rateSetup(G, s, setup, kind, tf, at = Date.now()) {
   return { conf, quality: (RATE_CUT.find((x) => q >= x[1]) || ["D"])[0], move: [p5(g[3]), p5(g[4])] };
 }
 const rateLines = (s) => (s.conf ? [`🤖 AI Confidence: <b>${s.conf}%</b> (chance to reach TP1)`, `⭐ Quality Setup: <b>${s.quality}</b>`, `📏 Expected Move: <b>${s.move[0]}-${s.move[1]} pips</b>`] : []);
+// The admin's four Swing types (25 Dec 2026), by the distance to the last target
+const SWING_TYPES = [["Short Swing", 400, "up to 400 pips"], ["Medium Swing", 800, "400-800 pips"], ["Strong Swing", 1500, "800-1,500 pips"], ["Major Trend Swing", Infinity, "1,500+ pips"]];
+const swingType = (s) => (s.kind === "Swing" && s.tps ? SWING_TYPES.find((x) => pipsBetween(s.tps[s.tps.length - 1], s.entry, s.sym) <= x[1]) : null);
 // live = current price (shown while the signal is running; the message is refreshed every 5 minutes)
 function signalText(s, title, live) {
   const word = s.dir > 0 ? "BUY" : "SELL", dot = s.dir > 0 ? "🟢" : "🔴";
@@ -195,6 +198,8 @@ function signalText(s, title, live) {
   ];
   const lg = lotGuide(s);
   if (lg) lines.push(lg);
+  const ty = swingType(s);
+  if (ty) lines.push(`🏷 Type: <b>${ty[0]}</b> (${ty[2]})`);
   if (s.zq) lines.push(`Zone strength: ${ZQ_ICON[s.zq] || ""} <b>${s.zq}</b>`);
   if (s.setup === "STR") lines.push("⏳ Big targets: this trade can run from a few days up to 3 weeks. Overnight swap fees may apply.");
   if (s.setup === "PAT" && s.pattern) lines.push(`📐 Pattern: <b>${esc(s.pattern)}</b>${s.ptf ? " " + MTF(s.ptf) : ""}`);
@@ -534,13 +539,13 @@ async function cmdStrategy(chatId) {
     "• Entry = candle terakhir tutup menjauhi level. SL di belakang level / wick retest.",
     `• ⚡ Scalping: ${tfs("Scalping")}, SL ${k("Scalping").min}–${k("Scalping").max} pips · backtest dengan FVG: M5 +5.5R`,
     `• 📈 Intraday: ${tfs("Intraday")}, SL ${k("Intraday").min}–${k("Intraday").max} pips · backtest dengan FVG: M15 +11.1R, H1 +1R`,
-    "• ⭐ Swing: DITUTUP 25 Dis (15 tahun data: rugi) · Breakout M3 ditutup.",
+    `• ⭐ Swing: ${tfs("Swing")}, SL ${k("Swing").min}–${k("Swing").max} pips (D1 sampai 1500), hanya bila D1 tengah pullback · kau sahaja · Breakout M3 ditutup.`,
     "• Satu breakout = satu signal sahaja (Scalping dulu, lepas tu Intraday).",
     "",
     "<b>7. SNR rejection (reject support → BUY, reject resistance → SELL)</b>",
     "• Level dah dihormat 2+ kali. Harga datang balik, tak tutup tembus, candle pin bar / engulfing → entry. SL belakang wick.",
-    "• Setiap timeframe sendiri: Scalping M5 atau M3.",
-    "• Status: Scalping ON · Intraday DITUTUP 25 Dis (backtest rugi) · Swing DITUTUP 25 Dis.",
+    "• Setiap timeframe sendiri: Scalping M5 atau M3, Swing D1 atau H4.",
+    "• Status: Scalping ON · Intraday DITUTUP 25 Dis (backtest rugi) · Swing: D1 mesti pullback, kau sahaja.",
     "• Untuk 6 dan 7: support mesti ada bentuk V, resistance bentuk A, dan mesti ada <b>FVG</b> yang belum diisi dekat dengan entry (Scalping &amp; Intraday).",
     "",
     "<b>8. 💎 Strong Swing (Continuation)</b> · kau sahaja, ujian",
@@ -550,7 +555,7 @@ async function cmdStrategy(chatId) {
     "<b>🎯 TP &amp; pengurusan</b>",
     "• ⚡ Scalping: TP1 50–100, TP2 100–200, TP3 200–500 pips.",
     "• 📈 Intraday: TP1 ≥ 100, TP2 ≥ 150, TP3 ≥ 200 pips.",
-    "• ⭐ Swing: TP1 1.5R (≥ 100 pips), TP2 2R, TP3 3R.",
+    "• ⭐ Swing: TP1 1.5R (≥ 100 pips), TP2 2R, TP3 3R. Jenis ikut jarak TP3: Short ≤ 400, Medium 400–800, Strong 800–1,500, Major 1,500+.",
     "• Bot kira: tutup 1/3 setiap TP, SL ke entry atau +10 pips lepas TP1.",
     "• Had: Scalping 5/hari, Intraday 3/hari, Swing 2/hari, satu running setiap jenis.",
     "",
@@ -2296,6 +2301,7 @@ async function snrScan(sym, G, all, kind) {
     const q = { ...k, ...pr }, L = G(q.lt), B = G(q.bt);
     if (!L || !B) continue;
     b = snrBreak(L, B, used, q);
+    if (b && kind === "Swing" && !(await swingPullback(b.dir))) b = null;
     if (b) { kk = q; break; }
   }
   if (!b) return;
@@ -2308,7 +2314,7 @@ async function snrScan(sym, G, all, kind) {
   for (const f of ["entry", "sl"]) s[f] = Number(s[f].toFixed(d));
   Object.assign(s, tpPlan(sym, s.dir, s.entry, s.sl, kind === "Swing" ? SWING_TP : kind === "Intraday" ? INTRADAY_TP : TP_PLAN));
   Object.assign(s, rateSetup(G, s, "SNR", kind, kk.bt));
-  await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, ...s, status: "running", auto: true, ...autoTag(kind), time: Date.now(), src: srcNow(), closedAt: null } });
+  await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, ...s, status: "running", auto: true, ...(kind === "Swing" ? SWING_TRIAL : autoTag(kind)), time: Date.now(), src: srcNow(), closedAt: null } });
 }
 /* ---------- SNR rejection / bounce (gold), admin-only trial ---------- */
 // Admin, 3 Dec 2026: "price reject resistance -> cari sell, reject support -> cari buy", on every timeframe on its own.
@@ -2356,7 +2362,14 @@ function snrBounce(H, M, used, k) {
 // Backtest (MT5 gold, 3 pips spread, the kind's own TPs): Scalping M5|M3 (room 1.5) 2 months 105 trades TP1 46% +1014 pips;
 // Swing H4 17 months 13 trades TP1 46% +485 pips (D1 never fired; room / 3 touches / trend filters were worse);
 // Intraday H1|M15 6 months 60 trades TP1 22% -2036 pips (every filter and 1R/2R/3R TPs still lost) -> was OFF; the admin turned it on.
-const SNR_SWING = false; // SNR Breakout + Rejection Swing closed by the admin on 25 Dec 2026 ("Ganti dengan B"): 15 years of MT5 gold 172 trades about -26R, all four losing
+// SNR Breakout + Rejection Swing: kept as Short / Medium Swing (admin, 25 Dec 2026: "setup swing yg lama jgn buang"), admin-only trial, and only
+// while the D1 structure is against the entry (a pullback). 15 years of MT5 gold with these stop limits: 149 trades -22R without the rule,
+// 62 trades TP1 40% +10R with it (about +5R after 5 pips a night swap; since 2025: 14 trades -3R). Found in the same data, so expect less.
+const SNR_SWING = true, SWING_TRIAL = { trial: true };
+async function swingPullback(dir) {
+  const D = (await patternBig())[1440];
+  return !!D && D.length >= 60 && structNow(D).trend === -dir;
+}
 const REJ_ON = { Scalping: true, Intraday: false, Swing: SNR_SWING }; // Intraday closed by the admin on 25 Dec 2026: M15 -3.7R, H1 0R even with the FVG rule (it was on since 3 Dec 2026)
 // Strong level with liquidity (admin, 24 Dec 2026): react = the biggest move away from one of its touches (ATR), sweep = candles that wicked through it and closed back.
 // MT5 gold, now -> with the rule: M5 12 months 331 trades +851 pips -> react 3: 211 +1384 (both halves up); M3 10 months -937 -> sweep 1: -796;
@@ -2375,6 +2388,7 @@ async function rejScan(sym, G, all, kind) {
     const q = { ...k, ...pr }, L = G(q.lt), B = G(q.bt);
     if (!L || !B) continue;
     b = snrBounce(L, B, used, q);
+    if (b && kind === "Swing" && !(await swingPullback(b.dir))) b = null;
     if (b) { kk = q; break; }
   }
   if (!b) return;
@@ -2387,7 +2401,7 @@ async function rejScan(sym, G, all, kind) {
   for (const f of ["entry", "sl"]) s[f] = Number(s[f].toFixed(d));
   Object.assign(s, tpPlan(sym, s.dir, s.entry, s.sl, kind === "Swing" ? SWING_TP : kind === "Intraday" ? INTRADAY_TP : TP_PLAN));
   Object.assign(s, rateSetup(G, s, "REJ", kind, kk.bt));
-  await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, ...s, status: "running", auto: true, ...autoTag(kind), time: Date.now(), src: srcNow(), closedAt: null } });
+  await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, ...s, status: "running", auto: true, ...(kind === "Swing" ? SWING_TRIAL : autoTag(kind)), time: Date.now(), src: srcNow(), closedAt: null } });
 }
 /* ---------- Strong Swing, continuation (gold W1 -> D1 -> H4), admin-only trial ---------- */
 // Admin, 25 Dec 2026: the "Strong Swing" (800-1,500 pips) of his four Swing types, entry type B. It replaced the Swing SNR setups.
@@ -4199,7 +4213,7 @@ async function onDbEvent(ev) {
     const chats = await audience(s.kind, !!s.trial);
     if (ev.op === "INSERT" && s.status === "running") {
       const sig = { id: ev.record.id, ...s };
-      const title = s.kind === "SOP" ? `🧪 PR SOP ${s.wait ? "· WAIT (EA waits)" : "· ENTRY NOW"}` : s.test ? "🧪 EA TEST (not a real setup)" : s.setup === "SNR" && s.trial ? `🧪 SNR BREAKOUT ${s.kind.toUpperCase()} TEST (admin only)` : s.setup === "REJ" && s.trial ? `🧪 SNR REJECTION ${s.kind.toUpperCase()} TEST (admin only)` : s.news === "ai" ? "🧪 AI NEWS SIGNAL TEST (admin only)" : s.news === "after" ? "🧪 NEWS BREAKOUT TEST (admin only)" : s.nine && s.trial ? "🧪 9:59 AM SETUP TEST (admin only)" : s.setup === "BRK8" ? "🧪 8 AM BREAK + RETEST TEST (admin only)" : s.setup === "KING" ? "🧪 ZONE KING TEST (admin only)" : s.setup === "STR" && s.trial ? "🧪 STRONG SWING TEST (admin only)" : s.setup === "QM" && s.trial ? "🧪 QM REVERSAL TEST (admin only)" : s.setup === "CONT" && s.trial ? "🧪 CONTINUATION TEST (admin only)" : s.setup === "PAT" && s.trial ? `🧪 CHART PATTERN ${s.kind.toUpperCase()} TEST (admin only)` : s.trial ? `🧪 ${s.kind.toUpperCase()} TEST (admin only)` : s.nine ? "🕘 9:59 AM SETUP" : s.news === "pre" ? "📰 NEWS SIGNAL" : s.news === "recovery" ? "🔁 RECOVERY SETUP (after news spike)" : kindOf(s.kind).fresh + (setupOf(s) ? " · " + setupOf(s).replace("&amp;", "&") : "") + (s.beta ? " 🧪 BETA" : "");
+      const title = s.kind === "SOP" ? `🧪 PR SOP ${s.wait ? "· WAIT (EA waits)" : "· ENTRY NOW"}` : s.test ? "🧪 EA TEST (not a real setup)" : s.setup === "SNR" && s.trial ? `🧪 SNR BREAKOUT ${(swingType(s)?.[0] ?? s.kind).toUpperCase()} TEST (admin only)` : s.setup === "REJ" && s.trial ? `🧪 SNR REJECTION ${(swingType(s)?.[0] ?? s.kind).toUpperCase()} TEST (admin only)` : s.news === "ai" ? "🧪 AI NEWS SIGNAL TEST (admin only)" : s.news === "after" ? "🧪 NEWS BREAKOUT TEST (admin only)" : s.nine && s.trial ? "🧪 9:59 AM SETUP TEST (admin only)" : s.setup === "BRK8" ? "🧪 8 AM BREAK + RETEST TEST (admin only)" : s.setup === "KING" ? "🧪 ZONE KING TEST (admin only)" : s.setup === "STR" && s.trial ? "🧪 STRONG SWING TEST (admin only)" : s.setup === "QM" && s.trial ? "🧪 QM REVERSAL TEST (admin only)" : s.setup === "CONT" && s.trial ? "🧪 CONTINUATION TEST (admin only)" : s.setup === "PAT" && s.trial ? `🧪 CHART PATTERN ${s.kind.toUpperCase()} TEST (admin only)` : s.trial ? `🧪 ${s.kind.toUpperCase()} TEST (admin only)` : s.nine ? "🕘 9:59 AM SETUP" : s.news === "pre" ? "📰 NEWS SIGNAL" : s.news === "recovery" ? "🔁 RECOVERY SETUP (after news spike)" : kindOf(s.kind).fresh + (setupOf(s) ? " · " + setupOf(s).replace("&amp;", "&") : "") + (s.beta ? " 🧪 BETA" : "");
       for (const c of chats) { await sendLive(c, sig, title); await new Promise((r) => setTimeout(r, 60)); }
       await sendChart(chats, sig).catch((e) => console.error("signal chart failed", e));
       return;
