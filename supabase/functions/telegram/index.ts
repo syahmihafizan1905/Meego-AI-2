@@ -2182,7 +2182,6 @@ async function showPlans(chatId, intro) {
     "",
     ...TIERS.map((t) => `${t === "Ultimate" ? "⭐" : "•"} <b>${t}</b> · RM${pr[t].rm} for ${pr[t].days} days`),
     "",
-    "✅ <b>Every plan has the same access.</b> Only the number of days is different.",
     `You get: ${off("Scalping") ? "" : "⚡ Scalping, "}${off("Intraday") ? "" : "📈 Intraday, "}${off("Swing") ? "" : "⭐ Swing, "}📰 News signals, 🧭 Direction, 🖼 Chart Scanner, 📊 History.`,
     ...(TRIAL.length ? [`🧪 Auto ${trialText} signals are being re-tested, so they're not included right now.`] : []),
     "",
