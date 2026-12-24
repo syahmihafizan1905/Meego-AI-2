@@ -4,9 +4,9 @@
 //|  Get your key by sending /ea to the bot.                          |
 //+------------------------------------------------------------------+
 #property copyright "MEEGO AI"
-#property version   "1.38"
+#property version   "1.39"
 #property description "Copies MEEGO AI gold signals into MT5: draws the zone, enters while price is in it, TP1/TP2/TP3,"
-#property description "locks profit (+50 pips: SL +20, +100 pips: closes half, SL +50), removes a zone once it is no longer valid."
+#property description "instant entries only (no limit orders). After TP1 the SL follows the bot: HOLD = entry, PROTECT = +10 pips, TP2 = TP1."
 #property description "Tools > Options > Expert Advisors > Allow WebRequest for the MEEGO URL first."
 
 #include <Trade\Trade.mqh>
@@ -28,13 +28,14 @@ input int    InpMaxSignals    = 3;         // Max signals open at the same time
 input int    InpMaxAgeMin     = 15;        // Skip market signals older than this (minutes)
 input bool   InpMinLotIfSmall = false;     // Use the minimum lot when the risk lot is too small
 input double InpBEPips        = 100;       // At this profit (pips): close half (0 = off)
+input bool   InpFollowBot     = true;      // After TP1 the SL follows the bot (HOLD: entry, PROTECT: +10 pips). false = the 4 lock settings below
 input double InpLock1At       = 50;        // At this profit (pips) ...
 input double InpLock1         = 20;        // ... move the SL to lock this profit (pips, 0 = off)
 input double InpLock2At       = 100;       // At this profit (pips) ...
 input double InpLock2         = 50;        // ... move the SL to lock this profit (pips, 0 = off)
 input double InpZoneTolPips   = 10;        // Entry allowed this far outside the zone (pips)
 input double InpMinSLPips     = 20;        // Don't enter when the SL is closer than this (pips)
-input bool   InpZoneLimit     = true;      // Price outside the zone: place limit orders at the zone
+input bool   InpLimitOrders   = false;     // Allow limit orders (false = wait for the price, then enter instantly)
 input bool   InpDrawZone      = true;      // Draw the zone as a shaded box
 input int    InpZoneShade     = 30;        // Box strength (10 = faint, 100 = solid)
 input bool   InpDrawPlan      = true;      // Draw every running signal like the bot's chart: red box to the SL, green box to the TP3, ENTRY / SL / TP lines with prices
@@ -237,7 +238,7 @@ int CountOf(string id8, bool pos)
 string SetupName(Sig &s)
   {
    string n = s.setup == "SNR" ? "SNR Breakout" : s.setup == "REJ" ? "SNR Rejection" : s.setup == "QM" ? "QM Reversal" : s.setup == "CONT" ? "Continuation"
-            : s.setup == "PAT" ? "Chart Pattern" : s.setup == "BRK8" ? "8 AM Break" : s.setup == "KING" ? "Zone King" : s.news == "pre" ? "News" : s.news == "recovery" ? "Recovery"
+            : s.setup == "PAT" ? "Chart Pattern" : s.setup == "BRK8" ? "8 AM Break" : s.setup == "KING" ? "Zone King" : s.news == "pre" ? "News" : s.news == "recovery" ? "Recovery" : s.news == "after" ? "News Retest" : s.news == "ai" ? "AI News"
             : s.kind == "SOP" ? "PR SOP" : HasZone(s) ? "S&D" : "";
    return((n != "" ? n + " " : "") + s.kind);
   }
@@ -283,6 +284,7 @@ bool OpenSignal(Sig &s, double zoneLimit = 0)
    bool limit = (zoneLimit > 0 || (s.order == "limit" && s.pending == 1));
    double lp = zoneLimit > 0 ? zoneLimit : s.entry;
    if(limit && ((s.dir > 0 && ask <= lp) || (s.dir < 0 && bid >= lp))) limit = false; // already at a better price
+   if(limit && !InpLimitOrders) return(false);
    double mkt = (s.dir > 0 ? ask : bid);
    // market signals without a zone keep the same distances from your broker's price; zones and limit orders use the signal's prices
    double delta = (limit || s.order == "limit" || HasZone(s)) ? 0.0 : mkt - s.entry;
@@ -385,6 +387,8 @@ void Manage(Sig &s)
       ulong t = OrderGetTicket(i);
       if(t == 0 || OrderGetInteger(ORDER_MAGIC) != InpMagic || IdOf(OrderGetString(ORDER_COMMENT)) != s.id8) continue;
       if(ended || expired) trade.OrderDelete(t);
+      else if(!InpLimitOrders && trade.OrderDelete(t) && !HasAny(s.id8))   // left by an older version: wait for the price instead
+         GlobalVariableDel(GvDone(s.id8));
      }
    if(s.status != "closed" && s.status != "cancelled") return;
    for(int i = PositionsTotal() - 1; i >= 0; i--)
@@ -443,7 +447,28 @@ void CloseHalf(ulong &tk[])
         }
   }
 
-// At +InpBEPips: close half. At +InpLock1At / +InpLock2At: SL moves into profit by InpLock1 / InpLock2 pips (never back).
+// Where the SL belongs, in pips of profit from the open (-1000 = leave it).
+// follow: after TP1 the bot decides (botPips = its SL from the entry: 0 = hold, +10 = protect, TP1's distance after TP2).
+// Until its answer is here (it is read every InpPollSec seconds) a price at TP1 already moves the SL to the entry.
+double LockPips(bool follow, int tpHit, double botPips, double gain, double tp1Pips, double at1, double lock1, double at2, double lock2)
+  {
+   if(follow)
+     {
+      if(tpHit > 0 && botPips > -0.5) return(botPips);
+      if(tp1Pips > 0 && gain >= tp1Pips) return(0);
+      return(-1000);
+     }
+   if(lock2 > 0 && gain >= at2) return(lock2);
+   if(lock1 > 0 && gain >= at1) return(lock1);
+   return(-1000);
+  }
+int SigIndex(string id8)
+  {
+   for(int i = 0; i < ArraySize(g_sigs); i++) if(g_sigs[i].id8 == id8) return(i);
+   return(-1);
+  }
+// At +InpBEPips: close half. The SL: see LockPips (never back). A signal the bot no longer sends uses the lock settings.
+// At +InpLock1At / +InpLock2At: SL moves into profit by InpLock1 / InpLock2 pips (never back).
 // Also closes trades whose time is up.
 void ManageBE()
   {
@@ -486,19 +511,27 @@ void ManageBE()
          Print("MEEGO AI EA: +", DoubleToString(gain, 0), " pips, closed half of ", ids[k]);
          n = Tickets(ids[k], tk);
         }
-      double lock = -1;
-      if(InpLock2 > 0 && gain >= InpLock2At)      lock = InpLock2;
-      else if(InpLock1 > 0 && gain >= InpLock1At) lock = InpLock1;
-      if(lock < 0) continue;
+      int    si = SigIndex(ids[k]);
+      bool   follow = InpFollowBot && si >= 0;
+      double bot = follow ? (g_sigs[si].slNow - g_sigs[si].entry) * g_sigs[si].dir / PIP : 0, tp1 = follow ? (g_sigs[si].tp1 - g_sigs[si].entry) * g_sigs[si].dir / PIP : 0;
       for(int i = 0; i < n; i++)
         {
          if(!PositionSelectByTicket(tk[i])) continue;
          double open = PositionGetDouble(POSITION_PRICE_OPEN), cur = PositionGetDouble(POSITION_SL), tp = PositionGetDouble(POSITION_TP);
+         double g = gain, b = bot;                       // each layer has its own open; a zone signal's TPs are prices, not distances
+         if(follow)
+           {
+            g = (buy ? bid - open : open - ask) / PIP;
+            if(HasZone(g_sigs[si])) g = tp1 + ((buy ? bid : ask) - g_sigs[si].tp1) * g_sigs[si].dir / PIP;
+            if(HasZone(g_sigs[si]) && g_sigs[si].tpHit > 1) b = (g_sigs[si].slNow - open) * g_sigs[si].dir / PIP;
+           }
+         double lock = LockPips(follow, follow ? g_sigs[si].tpHit : 0, b, g, tp1, InpLock1At, InpLock1, InpLock2At, InpLock2);
+         if(lock <= -1000) continue;
          double sl = NormalizeDouble(open + (buy ? lock : -lock) * PIP, dg);
          if(cur != 0 && (buy ? cur >= sl - pt / 2 : cur <= sl + pt / 2)) continue;   // already there or better
          if(buy ? sl > bid - gap : sl < ask + gap) continue;                       // too close to the price for now
          if(trade.PositionModify(tk[i], sl, tp))
-            Print("MEEGO AI EA: +", DoubleToString(gain, 0), " pips, SL of ", ids[k], " to ", DoubleToString(sl, dg), " (locks +", DoubleToString(lock, 0), " pips)");
+            Print("MEEGO AI EA: +", DoubleToString(gain, 0), " pips, SL of ", ids[k], " to ", DoubleToString(sl, dg), " (+", DoubleToString(lock, 0), " pips", (follow && g_sigs[si].tpHit > 0 ? ", bot" : ""), ")");
         }
      }
   }
@@ -882,7 +915,7 @@ void Work()
            {
             // price has left the zone in the trade's direction: wait for it with limit orders at the edge of the zone
             double mk = s.dir > 0 ? SymbolInfoDouble(g_sym, SYMBOL_ASK) : SymbolInfoDouble(g_sym, SYMBOL_BID), edge = s.dir > 0 ? s.zHi : s.zLo;
-            if(!InpZoneLimit || pendingLimit || (mk - edge) * s.dir <= 0 || open >= InpMaxSignals || !TradeOk(s)) continue;
+            if(!InpLimitOrders || pendingLimit || (mk - edge) * s.dir <= 0 || open >= InpMaxSignals || !TradeOk(s)) continue;
             if(OpenSignal(s, edge)) { open++; Print("MEEGO AI EA: limit orders at the zone edge ", DoubleToString(edge, 2), " for ", s.id8); }
             else GlobalVariableSet("MEEGO_T_" + s.id8, (double)TimeLocal());
             continue;
@@ -892,6 +925,11 @@ void Work()
         {
          long since = (s.filled > 0 ? s.filled : s.time) / 1000;
          if(!pendingLimit && (long)TimeGMT() - since > InpMaxAgeMin * 60) { GlobalVariableSet(GvDone(s.id8), 2); continue; } // too late to copy
+        }
+      if(pendingLimit && !InpLimitOrders)               // a limit signal: enter at market when the price is there
+        {
+         double q = s.dir > 0 ? SymbolInfoDouble(g_sym, SYMBOL_ASK) : SymbolInfoDouble(g_sym, SYMBOL_BID);
+         if(q <= 0 || (q - s.entry) * s.dir > 0 || (double)TimeGMT() - s.time / 1000.0 > s.expireH * 3600.0) continue;
         }
       if(open >= InpMaxSignals || !TradeOk(s)) continue;
       if(OpenSignal(s)) open++;
