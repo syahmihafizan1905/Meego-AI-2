@@ -1316,6 +1316,10 @@ function smZones(c, dir) {
     let lv = null;
     const pre = c.slice(Math.max(0, i - 40), i + 1), p = pivots(pre, 2), q = (dir > 0 ? p.hi : p.lo).at(-1);
     if (q) for (let j = i + 1; j <= Math.min(n - 1, i + 6); j++) if ((c[j].c - q.v) * dir > 0) { lv = { v: q.v, t: pre[q.i].t, bt: c[j].t }; break; }
+    // real BOS for the S&D model: the newest swing that no candle had closed beyond before price left the base (lv above can be a swing broken earlier)
+    let brk = null;
+    const qb = (dir > 0 ? p.hi : p.lo).filter((x) => !pre.slice(x.i + 1).some((y) => (y.c - x.v) * dir > 0)).at(-1);
+    if (qb) for (let j = i + 1; j <= Math.min(n - 1, i + 6); j++) if ((c[j].c - qb.v) * dir > 0) { brk = { v: qb.v, t: pre[qb.i].t, bt: c[j].t }; break; }
     let fvg = null;
     for (let j = i; j <= k - 1 && j + 2 < n; j++) if (dir > 0 ? c[j + 2].l > c[j].h : c[j + 2].h < c[j].l) { fvg = dir > 0 ? { t: c[j + 1].t, lo: c[j].h, hi: c[j + 2].l } : { t: c[j + 1].t, lo: c[j + 2].h, hi: c[j].l }; break; }
     const same = p.hi.concat(p.lo).filter((x) => x.i < pre.length - 3 && x.v >= b.l - 0.25 * a && x.v <= b.h + 0.25 * a).length;
@@ -1335,7 +1339,7 @@ function smZones(c, dir) {
       lo = Math.min(lo, x.l); hi = Math.max(hi, x.h); nb++;
     }
     for (let j = i + 1; j < k; j++) { if ((c[j].c - (dir > 0 ? top : bot)) * dir > 0) break; nb++; }
-    out.push({ nb, lo, hi, t: b.t, kt: c[k].t, bot, top, f: f < 0 ? null : aft[f].t, fage: f < 0 ? 0 : aft.length - f, bos: lv, fvg, same, imp, liqO });
+    out.push({ nb, lo, hi, t: b.t, kt: c[k].t, bot, top, f: f < 0 ? null : aft[f].t, fage: f < 0 ? 0 : aft.length - f, bos: lv, brk, fvg, same, imp, liqO });
   }
   return out;
 }
@@ -1351,7 +1355,7 @@ function sdModel(kind, G, used, kk) {
   for (const dir of [1, -1]) {
     if (strong === -dir) continue;
     for (const z of smZones(Z, dir)) {
-      if (!z.bos || (z.f && z.fage > SM.touch) || used.has("Z" + z.t + dir) || z.imp < (k.imp || 0)) continue;
+      if (!z.brk || (z.f && z.fage > SM.touch) || used.has("Z" + z.t + dir) || z.imp < (k.imp || 0)) continue;
       const { bot, top } = z;
       const ft = C.findIndex((x) => x.t >= z.kt + k.zt * 6e4 && (dir > 0 ? x.l <= top : x.h >= bot));
       if (ft < 0 || n - ft > 36) continue;
@@ -1379,7 +1383,7 @@ function sdModel(kind, G, used, kk) {
   return best;
 }
 // Zone strength from the same pictures: speed of the move away (ATR) + time spent in the base (candles), 2 points each.
-// A label only: in the test Strongest did not win more than Strong or Weak (M15: 10 trades -28 pips / 41 +1423 / 14 +523), so nothing is filtered on it.
+// A label only: in the test Strongest did not win more than Strong or Weak (M15: 6 trades -221 pips / 32 +2142 / 12 +64), so nothing is filtered on it.
 function zoneGrade(z) {
   const p = (z.imp >= 3 ? 2 : z.imp >= 2 ? 1 : 0) + (z.nb <= 2 ? 2 : z.nb <= 4 ? 1 : 0);
   return p >= 3 ? "STRONGEST" : p >= 1 ? "STRONG" : "WEAK";
@@ -1509,8 +1513,8 @@ async function sndReady(kind, G, price, used, sym) {
 // Strong zone on every timeframe (admin, 24 Dec 2026: "yang S&D pun sama, cari zone kuat"; fresh stays required): imp 1.5 = price left the zone by 1.5x ATR or more.
 // Cost in the test: M15 124 trades +2188 -> 100 +1742; H1 41 -199 -> 35 -249; H4 (with liq) 20 +3191 -> 14 +2625; D1 3 -83 -> 2 +165.
 // lt = the S&D model (sdModel) with the MSS on that timeframe; without lt the old same-timeframe confirmation (smc) is used.
-// MT5 gold, about 12 months, 3 pips spread, old -> model: M15/M5 100 trades 47% +1742 pips -> 65 trades 51% +1918; H1/M15 13 -421 -> 10 -391;
-// H4/M15 4 +581 -> 12 trades 58% +1432; D1/H1 1 trade. Limit entry at the FVG / order block and liquidity as a must were worse, not used.
+// MT5 gold, about 12 months, 3 pips spread, old -> model: M15/M5 100 trades 47% +1742 pips -> 50 trades 54% +1985; H1/M15 13 -421 -> 7 -593;
+// H4/M15 4 +581 -> 8 trades 50% +85; D1/H1 none. Limit entry at the FVG / order block and liquidity as a must were worse, not used.
 const KXS = { Intraday: [{ st: 240, zt: 60, ct: 60, lt: 15, late: 1, imp: 1.5 }, { st: 60, zt: 15, ct: 15, lt: 5, late: 1, imp: 1.5 }], Swing: [{ st: 1440, zt: 1440, ct: 1440, lt: 60, late: 1, imp: 1.5 }, { st: 1440, zt: 240, ct: 240, lt: 15, late: 1, imp: 1.5 }] };
 function sndSetup(kind, G, price, used) {
   for (const kk of KXS[kind] || [{}]) {
