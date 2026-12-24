@@ -4,7 +4,7 @@
 //|  Get your key by sending /ea to the bot.                          |
 //+------------------------------------------------------------------+
 #property copyright "MEEGO AI"
-#property version   "1.34"
+#property version   "1.35"
 #property description "Copies MEEGO AI gold signals into MT5: draws the zone, enters while price is in it, TP1/TP2/TP3,"
 #property description "locks profit (+50 pips: SL +20, +100 pips: closes half, SL +50), removes a zone once it is no longer valid."
 #property description "Tools > Options > Expert Advisors > Allow WebRequest for the MEEGO URL first."
@@ -37,6 +37,7 @@ input double InpMinSLPips     = 20;        // Don't enter when the SL is closer 
 input bool   InpZoneLimit     = true;      // Price outside the zone: place limit orders at the zone
 input bool   InpDrawZone      = true;      // Draw the zone as a shaded box
 input int    InpZoneShade     = 30;        // Box strength (10 = faint, 100 = solid)
+input bool   InpDrawPlan      = true;      // Draw every running signal like the bot's chart: red box to the SL, green box to the TP3, ENTRY / SL / TP lines with prices
 input bool   InpMapZones      = true;      // Draw the bot's current S&D zones (M15, H1, H4)
 input bool   InpMapLevels     = true;      // Draw the bot's current SNR lines (M15, H1, H4, D1): red above price, blue below
 input int    InpPollSec       = 30;        // Check for signals every N seconds
@@ -117,7 +118,7 @@ int OnInit()
    OnTimer();
    return(INIT_SUCCEEDED);
   }
-void OnDeinit(const int reason) { EventKillTimer(); Comment(""); ObjectsDeleteAll(0, "MEEGO_Z"); ObjectsDeleteAll(0, "MEEGO_M_"); }
+void OnDeinit(const int reason) { EventKillTimer(); Comment(""); ObjectsDeleteAll(0, "MEEGO_Z"); ObjectsDeleteAll(0, "MEEGO_M_"); ObjectsDeleteAll(0, "MEEGO_P_"); }
 void OnTick()
   {
    if(g_sym == "" || GetTickCount64() - g_work < 1000) return;   // at most once a second
@@ -564,13 +565,81 @@ void DrawZones()
            }
          else
             DrawBox("MEEGO_ZR_" + g_sigs[i].id8, t1, g_sigs[i].zLo, g_sigs[i].zHi, c, t);
-         DrawRay("MEEGO_ZE_" + g_sigs[i].id8, t1, g_sigs[i].entry, clrWhite, 1, STYLE_DOT, "MEEGO " + g_sigs[i].kind + " entry " + DoubleToString(g_sigs[i].entry, 2));
+         if(!InpDrawPlan) DrawRay("MEEGO_ZE_" + g_sigs[i].id8, t1, g_sigs[i].entry, clrWhite, 1, STYLE_DOT, "MEEGO " + g_sigs[i].kind + " entry " + DoubleToString(g_sigs[i].entry, 2));
          keep += g_sigs[i].id8 + ",";
         }
    for(int i = ObjectsTotal(0) - 1; i >= 0; i--)
      {
       string nm = ObjectName(0, i);
       if(StringFind(nm, "MEEGO_Z") == 0 && StringFind(keep, StringSubstr(nm, 9)) < 0) ObjectDelete(0, nm);
+     }
+   ChartRedraw();
+  }
+
+// The trade plan of every running signal (EA 1.35, admin 24 Dec 2026: "ea buat mcm bot tu buat supaya senang nak tengok"):
+// from the signal candle to the right, a red box entry -> SL and a green box entry -> TP3, the ENTRY / SL / TP1 / TP2 / TP3 lines and their prices.
+// Drawing only, it never touches a trade.
+void PlanRect(string name, datetime t1, datetime t2, double a, double b, color c, double k)
+  {
+   if(ObjectFind(0, name) < 0)
+     {
+      ObjectCreate(0, name, OBJ_RECTANGLE, 0, t1, a, t2, b);
+      ObjectSetInteger(0, name, OBJPROP_FILL, true);
+      ObjectSetInteger(0, name, OBJPROP_BACK, true);
+      ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
+     }
+   ObjectSetInteger(0, name, OBJPROP_COLOR, Mix(c, (color)ChartGetInteger(0, CHART_COLOR_BACKGROUND), k));
+   ObjectMove(0, name, 0, t1, a);
+   ObjectMove(0, name, 1, t2, b);
+  }
+void PlanLine(string name, datetime t1, datetime t2, double price, color c, int width, ENUM_LINE_STYLE style, string text)
+  {
+   DrawRay(name, t1, price, c, width, style, text, t2);
+   string lb = name + "_T";
+   if(ObjectFind(0, lb) < 0)
+     {
+      ObjectCreate(0, lb, OBJ_TEXT, 0, t2, price);
+      ObjectSetInteger(0, lb, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, lb, OBJPROP_HIDDEN, true);
+      ObjectSetInteger(0, lb, OBJPROP_FONTSIZE, 9);
+      ObjectSetString(0, lb, OBJPROP_FONT, "Arial Bold");
+      ObjectSetInteger(0, lb, OBJPROP_ANCHOR, ANCHOR_RIGHT_LOWER);
+     }
+   ObjectSetInteger(0, lb, OBJPROP_COLOR, c);
+   ObjectSetString(0, lb, OBJPROP_TEXT, text);
+   ObjectMove(0, lb, 0, t2, price);
+  }
+void DrawPlans()
+  {
+   string keep = "";
+   if(InpDrawPlan && _Symbol == g_sym)
+      for(int i = 0; i < ArraySize(g_sigs); i++)
+        {
+         Sig s = g_sigs[i];
+         if(!Wanted(s) || (s.status != "running" && !HasAny(s.id8))) continue;
+         long     off = (long)MathRound(((double)TimeTradeServer() - (double)TimeGMT()) / 1800.0) * 1800;   // server clock - UTC
+         datetime t1 = (datetime)(s.time / 1000 + off), t2 = (datetime)MathMax((double)(t1 + 30 * PeriodSeconds()), (double)(TimeCurrent() + 12 * PeriodSeconds()));
+         double   far = s.tp3 > 0 ? s.tp3 : s.tp2 > 0 ? s.tp2 : s.tp1;
+         string   p = "MEEGO_P_" + s.id8 + "_", w = s.dir > 0 ? "BUY" : "SELL", nm = (s.setup != "" ? s.setup + " " : "") + s.kind;
+         PlanRect(p + "R", t1, t2, s.entry, s.sl, clrTomato, 0.28);
+         PlanRect(p + "G", t1, t2, s.entry, far, clrMediumSeaGreen, 0.22);
+         PlanLine(p + "E", t1, t2, s.entry, clrWhite, 2, STYLE_SOLID, w + (s.order == "limit" ? " LIMIT " : " ENTRY ") + DoubleToString(s.entry, 2) + "  (" + nm + ")");
+         PlanLine(p + "S", t1, t2, s.sl, clrTomato, 1, STYLE_DASH, "SL " + DoubleToString(s.sl, 2));
+         if(s.slNow > 0 && MathAbs(s.slNow - s.sl) > _Point) PlanLine(p + "N", t1, t2, s.slNow, clrOrange, 1, STYLE_DOT, "SL NOW " + DoubleToString(s.slNow, 2));
+         else ObjectsDeleteAll(0, p + "N");
+         double tp[3]; tp[0] = s.tp1; tp[1] = s.tp2; tp[2] = s.tp3;
+         for(int k = 0; k < 3; k++)
+           {
+            if(tp[k] <= 0 || (k > 0 && MathAbs(tp[k] - tp[k - 1]) < _Point)) { ObjectsDeleteAll(0, p + "T" + IntegerToString(k + 1)); continue; }
+            PlanLine(p + "T" + IntegerToString(k + 1), t1, t2, tp[k], clrMediumSeaGreen, 1, STYLE_DASH, "TP" + IntegerToString(k + 1) + " " + DoubleToString(tp[k], 2) + (s.tpHit > k ? "  HIT" : ""));
+           }
+         keep += s.id8 + ",";
+        }
+   for(int i = ObjectsTotal(0) - 1; i >= 0; i--)
+     {
+      string nm = ObjectName(0, i);
+      if(StringFind(nm, "MEEGO_P_") == 0 && StringFind(keep, StringSubstr(nm, 8, 8)) < 0) ObjectDelete(0, nm);
      }
    ChartRedraw();
   }
@@ -880,6 +949,7 @@ void OnTimer()
    g_fetched = TimeLocal();
    Work();
    DrawZones();
+   DrawPlans();
    DrawMap();
    SendData();
    int waiting = 0;
@@ -888,6 +958,6 @@ void OnTimer()
       if(g_sigs[i].status == "running" && !GlobalVariableCheck(GvDone(g_sigs[i].id8))) { waiting++; if(g_sigs[i].ready == 0) sopWait++; }
    g_status = "connected - " + IntegerToString(ArraySize(g_sigs)) + " signals in feed - " + IntegerToString(waiting) + " waiting for entry" + (sopWait > 0 ? " (" + IntegerToString(sopWait) + " PR SOP: dashboard not ready)" : "") + " - " + IntegerToString(OpenSignalCount()) + " open - checked " + TimeToString(TimeLocal(), TIME_MINUTES | TIME_SECONDS);
    string lotTxt = InpFixedLot > 0 ? IntegerToString(InpLayers) + " x " + DoubleToString(InpFixedLot, 2) + " lot" : "risk " + DoubleToString(InpRiskPct, 2) + "%";
-   Comment("MEEGO AI EA 1.34 (" + g_sym + ", " + lotTxt + (TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED) ? "" : ", ALGO TRADING IS OFF") + "): " + g_status + (g_admin && InpSendData ? "\nPrices to the bot: " + g_data : ""));
+   Comment("MEEGO AI EA 1.35 (" + g_sym + ", " + lotTxt + (TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED) ? "" : ", ALGO TRADING IS OFF") + "): " + g_status + (g_admin && InpSendData ? "\nPrices to the bot: " + g_data : ""));
   }
 //+------------------------------------------------------------------+
