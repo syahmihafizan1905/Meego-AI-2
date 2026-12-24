@@ -1145,7 +1145,7 @@ async function newsSend(lines, adminLine) {
 }
 /* After-news setup (admin only, 25 Dec 2026): five conditions together. It replaced the plain M5 breakout + retest, which had no edge (55 trades, TP1 56%, -56 pips).
    1) actual vs forecast gives the side, and no number of the release points the other way  2) the first M15 candle closes that way  3) the H1 EMA50 trend agrees
-   4) an M15 close beyond the news candle within 90 minutes, then a limit order at the broken side  5) SL 0.6 x news candle, 20-400 pips.
+   4) an M15 close beyond the news candle within 90 minutes, then an instant entry when price is back at the broken side (2 hours)  5) SL 0.6 x news candle, 20-400 pips.
    MT5 gold M15, real calendar, Nov 2022 - Dec 2026, 5 pips spread: 49 trades, TP1 63%, +661 pips (first half +639, second half +22);
    with this bot's own TP distances +1165 (+618 / +547). About one a month; too few to be proof.
    Without the retest: 96 trades -471. Without the numbers: 103 trades +270. */
@@ -1162,12 +1162,19 @@ function newsBreak(m15, h1, t0) {
   const x = dir && m15.slice(i + 1, i + 1 + NA.wait).find((y) => (y.c - out.level) * dir > 0);
   return x ? { ...out, at: x.t + M15 } : out;
 }
+// No BUY/SELL LIMIT (admin, 25 Dec 2026): the bot watches the price every minute and sends an INSTANT signal when it is back at the level.
+// w = { dir, level, sl }: "in" = enter now, "out" = too close to the SL (setup broken), null = keep waiting
+function retest(w, live) {
+  const R = Math.abs(w.level - w.sl);
+  return (live - w.sl) * w.dir <= 0.3 * R ? "out" : (live - w.level) * w.dir <= 0.1 * R ? "in" : null;
+}
 async function newsAfter() {
   const now = Date.now(), M15 = 900000, end = (1 + NA.wait) * M15 + 6 * 60000;
-  const near = (await newsWeek(100000).catch(() => [])).filter((e) => e.t <= now - M15 && e.t > now - end && NA.keys.some((k) => NEWS_INFO[k].is.test(e.title))), t0 = near.at(-1)?.t;
-  if (!t0 || !marketOpen(new Date(now), "XAUUSD")) return;
   const cfg = await settings();
   let st = {}; try { st = JSON.parse(cfg.news_after || "{}"); } catch (_) { st = {}; }
+  if (st.arm) return await newsRetest(st);
+  const near = (await newsWeek(100000).catch(() => [])).filter((e) => e.t <= now - M15 && e.t > now - end && NA.keys.some((k) => NEWS_INFO[k].is.test(e.title))), t0 = near.at(-1)?.t;
+  if (!t0 || !marketOpen(new Date(now), "XAUUSD")) return;
   if (st.t !== t0) st = { t: t0 };
   if (st.done) return;
   const m1 = await candles("XAUUSD", "1min"), last = m1.at(-1)?.t ?? 0, closed = Math.floor((last + 60000) / M15) * M15;
@@ -1191,23 +1198,35 @@ async function newsAfter() {
     st.side = s;
     st.txt = list.map(([k, parts]) => nhWhy(k, parts)).find((w) => w.dir)?.txt ?? "";
     await save();
-    if (!b.at) await tell([`💡 ${st.txt}`, `✅ Number · ✅ M15 candle · ✅ H1 trend`, "", `👉 <b>WAIT for ${side(s)}</b>`, `1. An M15 candle closes ${s > 0 ? "above" : "below"} ${p(b.level)}`, "2. Price comes back to that level = entry", "", `⏰ Valid until ${myTime(t0 + (1 + NA.wait) * M15)}`]);
+    if (!b.at) await tell([`💡 ${st.txt}`, `✅ Number · ✅ M15 candle · ✅ H1 trend`, "", `👉 <b>WAIT for ${side(s)}</b>`, `1. An M15 candle closes ${s > 0 ? "above" : "below"} ${p(b.level)}`, "2. Price comes back to that level = you get an instant signal", "", `⏰ Valid until ${myTime(t0 + (1 + NA.wait) * M15)}`]);
   }
   if (!b.at) return late ? stop("Price never closed outside the news candle.") : undefined;
   const dir = b.dir, entry0 = b.level, sl0 = entry0 - dir * b.R;
   if (now - b.at > 20 * 60000) return stop("The breakout was seen too late.");
   if (b.R < NA.minR || b.R > NA.maxR) return stop(`The SL would be ${Math.round(b.R / pip("XAUUSD"))} pips, too ${b.R > NA.maxR ? "far" : "close"}.`);
-  const live = await livePrice("XAUUSD").catch(() => null);
-  if (live === null) return now - b.at > 15 * 60000 ? stop("No live price right now.") : undefined;
-  if ((live - sl0) * dir <= 0.3 * b.R) return stop("Price is already too close to the SL.");
-  st.done = true;
-  const { error } = await save(); // first, so it can't be sent twice
+  const d = digits("XAUUSD");
+  st.arm = { dir, level: Number(entry0.toFixed(d)), sl: Number(sl0.toFixed(d)), until: b.at + NA.expire * 3600000, keys };
+  const { error } = await save();
   if (error) return;
-  const d = digits("XAUUSD"), sl = Number(sl0.toFixed(d)), now2 = (live - entry0) * dir <= 0, entry = Number((now2 ? live : entry0).toFixed(d)); // already back at the level: enter now
+  if (!(await newsRetest(st))) await tell([`🚀 <b>Breakout done</b> ${dir > 0 ? "above" : "below"} ${p(b.level)}`, "", `👉 <b>WAIT.</b> Don't chase the price. When it comes back to ${p(b.level)}, you get an instant ${side(dir)} signal.`, `⏰ Until ${myTime(st.arm.until)}`]);
+}
+// The breakout is done: every minute, is the price back at the level? true = finished (signal sent or cancelled)
+async function newsRetest(st) {
+  const w = st.arm, now = Date.now(), over = now > w.until;
+  const live = over ? null : await livePrice("XAUUSD").catch(() => null), r = live === null ? null : retest(w, live);
+  if (!over && !r) return false;
+  const { error } = await db.from("app_settings").upsert({ key: "news_after", value: JSON.stringify({ t: st.t, done: true }) }); // first, so it can't be sent twice
+  if (error) return true;
+  if (r !== "in") {
+    for (const id of await adminIds()) await send(id, [`📰 <b>AFTER THE NEWS</b> 🧪 · ${esc(w.keys.join(" + "))} ${myTime(st.t)}`, "", "👉 ⚪ <b>NO ENTRY</b>", over ? "Price didn't come back to the level in time." : "Price came back too far, close to the SL."].join("\n"));
+    return true;
+  }
+  const entry = Number(live.toFixed(digits("XAUUSD")));
   await db.from("signals").insert({ id: crypto.randomUUID(), data: {
-    kind: "Scalping", sym: "XAUUSD", dir, entry, sl, ...tpPlan("XAUUSD", dir, entry, sl), order: now2 ? "instant" : "limit", pending: !now2, expire: NA.expire, life: NA.life,
-    news: "after", newsAt: t0, trial: true, note: `🤖 MEEGO AI · After ${keys.join(" + ")}: ${st.txt}. M15 candle, H1 trend and breakout agree, entry on the retest`,
+    kind: "Scalping", sym: "XAUUSD", dir: w.dir, entry, sl: w.sl, ...tpPlan("XAUUSD", w.dir, entry, w.sl), order: "instant", life: NA.life,
+    news: "after", newsAt: st.t, trial: true, note: `🤖 MEEGO AI · After ${w.keys.join(" + ")}: ${st.txt}. M15 candle, H1 trend and breakout agree, entry on the retest`,
     status: "running", auto: true, time: Date.now(), src: srcNow(), closedAt: null } });
+  return true;
 }
 async function newsAlert() {
   const now = Date.now();
@@ -1260,8 +1279,9 @@ async function newsAlert() {
     score, order: "instant", news: "pre", newsAt: t0, note: `🤖 MEEGO AI · News play: ${evs.map((e) => e.title).join(" + ")}`,
     status: "running", auto: true, time: Date.now(), src: srcNow(), closedAt: null } });
 }
-// After a news signal hits SL: trade WITH the spike, entering on a 38% pullback (same lot, never bigger)
+// After a news signal hits SL: trade WITH the spike, entering on a 38% pullback (same lot, never bigger). The bot waits up to 2 hours for the pullback, then enters instantly
 async function newsRecovery() {
+  await recoveryWait();
   const { data } = await db.from("signals").select("id,data").order("updated_at", { ascending: false }).limit(50);
   const lost = (data ?? []).map((r) => ({ id: r.id, ...r.data })).filter((s) => s.news === "pre" && s.status === "sl" && !s.recovered && s.closedAt && Date.now() - s.closedAt >= 3 * 60000 && Date.now() - s.closedAt < 60 * 60000);
   for (const s of lost) {
@@ -1269,25 +1289,27 @@ async function newsRecovery() {
     await db.from("signals").update({ data: { ...rest, recovered: true } }).eq("id", id);
     const m1 = (await candles(s.sym, "1min")).filter((x) => x.t >= s.time);
     if (m1.length < 3) continue;
-    const live = await livePrice(s.sym).catch(() => null);
-    if (live === null) continue;
-    const dir = -s.dir, price = live;
+    const dir = -s.dir;
     const extreme = dir > 0 ? Math.max(...m1.map((x) => x.h)) : Math.min(...m1.map((x) => x.l));
     const spike = Math.abs(extreme - s.entry);
     if (!spike) continue;
-    let entry = extreme - dir * 0.382 * spike;
-    const sl = extreme - dir * 0.786 * spike;
-    let order = "limit";
-    if ((price - entry) * dir <= 0) { // price already pulled back past the entry
-      if ((price - sl) * dir <= 0.15 * spike) continue; // too close to the SL, skip
-      entry = price; order = "instant";
-    }
-    const d = digits(s.sym), e0 = Number(entry.toFixed(d)), sl0 = Number(sl.toFixed(d));
-    await db.from("signals").insert({ id: crypto.randomUUID(), data: {
-      kind: "Scalping", sym: s.sym, dir, entry: e0, sl: sl0, ...tpPlan(s.sym, dir, e0, sl0),
-      score: 5, order, pending: order === "limit", expire: 2, news: "recovery", note: `🤖 MEEGO AI · Recovery after news spike: follow the spike, enter on the pullback · same lot, never bigger`,
-      status: "running", auto: true, time: Date.now(), src: srcNow(), closedAt: null } });
+    const d = digits(s.sym), level = Number((extreme - dir * 0.382 * spike).toFixed(d)), sl = Number((extreme - dir * 0.786 * spike).toFixed(d));
+    await db.from("app_settings").upsert({ key: "news_rec", value: JSON.stringify({ sym: s.sym, dir, level, sl, until: Date.now() + 2 * 3600000 }) });
+    await recoveryWait();
   }
+}
+async function recoveryWait() {
+  let w = null; try { w = JSON.parse((await settings()).news_rec || "null"); } catch (_) { w = null; }
+  if (!w) return;
+  const over = Date.now() > w.until, live = over ? null : await livePrice(w.sym).catch(() => null), r = live === null ? null : retest(w, live);
+  if (!over && !r) return;
+  const { error } = await db.from("app_settings").upsert({ key: "news_rec", value: "null" }); // first, so it can't be sent twice
+  if (error || r !== "in") return;
+  const entry = Number(live.toFixed(digits(w.sym)));
+  await db.from("signals").insert({ id: crypto.randomUUID(), data: {
+    kind: "Scalping", sym: w.sym, dir: w.dir, entry, sl: w.sl, ...tpPlan(w.sym, w.dir, entry, w.sl),
+    score: 5, order: "instant", news: "recovery", note: `🤖 MEEGO AI · Recovery after news spike: follow the spike, enter on the pullback · same lot, never bigger`,
+    status: "running", auto: true, time: Date.now(), src: srcNow(), closedAt: null } });
 }
 /* ---------- 🔎 Past news: why gold went BUY or SELL (admin only, 25 Dec 2026) ---------- */
 // Numbers: MQL5 economic calendar. Moves: MT5 gold M15, from the open of the news candle to the close after 15 min / 1 h / 4 h. Nov 2022 - Dec 2026.
@@ -3042,7 +3064,7 @@ async function cmdEA(chatId, a, text) {
   const host = new URL(SB_URL).origin;
   await send(chatId, [
     "🤖 <b>MEEGO AI · MT5 EA</b>",
-    "The EA copies MEEGO AI signals into your MT5 by itself: entry (or BUY/SELL LIMIT), SL, TP1/TP2/TP3, SL to entry after TP1, and lot size from your risk %.",
+    "The EA copies MEEGO AI signals into your MT5 by itself: entry, SL, TP1/TP2/TP3, SL to entry after TP1, and lot size from your risk %.",
     "",
     `🔑 Your EA key (keep it private):\n<code>${key}</code>`,
     "",
