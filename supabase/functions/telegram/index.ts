@@ -2153,8 +2153,29 @@ const SNRK = {
   Intraday: { lt: 60, bt: 15, min: 30, max: 150, open: 1, cool: 1, day: 3, life: 24, room: 1.5, away: 1.5, win: 30 },
   Swing: { lt: 240, bt: 60, min: 60, max: 300, open: 1, cool: 4, day: 2, life: 120, away: 1.5, win: 30 },
 };
+// Admin, 25 Dec 2026: a support has to show a V, a resistance an A (upside-down V), read on closing prices like a line chart:
+// the closes come in at least `d` x ATR and leave at least `d` x ATR, each within `w` candles. Returns every V (hi: false) and A (hi: true).
+// MT5 gold, all timeframes of SNR breakout + rejection together, before -> with it: 1085 trades +3832 pips -> 806 trades +2918 pips,
+// about the same per trade (3.5 / 3.6 pips) with a quarter fewer signals. Levels made of V's / A's only, or bigger V's, were not better.
+const VA = { k: 3, w: 6, d: 1 };
+function vaPoints(x, a, { k, w, d } = VA) {
+  const out = [], n = x.length;
+  for (const side of [1, -1]) for (let i = k; i < n - 1; i++) {
+    const c = x[i].c;
+    let ok = true;
+    for (let j = i - k; ok && j <= Math.min(n - 1, i + k); j++) if (j !== i && ((x[j].c - c) * side < 0 || (j < i && x[j].c === c))) ok = false;
+    if (!ok) continue;
+    let p = i, q = i; // where the move in started and the move out ended
+    for (let j = Math.max(0, i - w); j < i; j++) if ((x[j].c - x[p].c) * side > 0) p = j;
+    for (let j = i + 1; j <= Math.min(n - 1, i + w); j++) if ((x[j].c - x[q].c) * side > 0) q = j;
+    if ((x[p].c - c) * side < d * a || (x[q].c - c) * side < d * a) continue;
+    const near = x.slice(i - 1, i + 2);
+    out.push({ v: side > 0 ? Math.min(...near.map((y) => y.l)) : Math.max(...near.map((y) => y.h)), c, hi: side < 0, t: [x[p].t, x[i].t, x[q].t] });
+  }
+  return out;
+}
 function snrLevels(H, P = SNRB) {
-  const x = H.slice(-P.look), a = atr(x), p = pivots(x, P.piv), pts = p.hi.map((q) => ({ v: q.v, t: x[q.i].t, i: q.i, hi: true })).concat(p.lo.map((q) => ({ v: q.v, t: x[q.i].t, i: q.i, hi: false }))).sort((u, w) => u.v - w.v), out = [];
+  const x = H.slice(-P.look), a = atr(x), p = pivots(x, P.piv), pts = p.hi.map((q) => ({ v: q.v, t: x[q.i].t, i: q.i, hi: true })).concat(p.lo.map((q) => ({ v: q.v, t: x[q.i].t, i: q.i, hi: false }))).sort((u, w) => u.v - w.v), out = [], va = vaPoints(x, a);
   for (let i = 0; i < pts.length; ) {
     let j = i;
     while (j + 1 < pts.length && pts[j + 1].v - pts[i].v <= P.tol * a) j++;
@@ -2163,7 +2184,8 @@ function snrLevels(H, P = SNRB) {
       // quality (admin, 24 Dec 2026): react = the biggest move away from a touch within 10 candles (ATR); sw = candles that wicked through it and closed back (liquidity taken)
       const react = Math.max(...g.map((q) => { const after = x.slice(q.i + 1, q.i + 11); return after.length ? (q.hi ? q.v - Math.min(...after.map((y) => y.l)) : Math.max(...after.map((y) => y.h)) - q.v) / a : 0; }));
       const sw = x.filter((y) => (y.h > v + 0.1 * a && y.c < v && y.o < v) || (y.l < v - 0.1 * a && y.c > v && y.o > v)).length;
-      out.push({ v, n: g.length, last: Math.max(...g.map((q) => q.t)), first: Math.min(...g.map((q) => q.t)), react, sw });
+      const shape = (hi) => va.filter((q) => q.hi === hi && Math.min(Math.abs(q.v - v), Math.abs(q.c - v)) <= P.tol * a).at(-1) || null; // the newest V / A at this level
+      out.push({ V: shape(false), A: shape(true), v, n: g.length, last: Math.max(...g.map((q) => q.t)), first: Math.min(...g.map((q) => q.t)), react, sw });
     }
     i = j + 1;
   }
@@ -2177,6 +2199,7 @@ function snrBreak(H, M, used, k) {
   let best = null;
   for (const lv of levels) {
     for (const dir of [1, -1]) {
+      if (!(dir > 0 ? lv.A : lv.V)) continue; // a BUY breaks a resistance (A), a SELL breaks a support (V)
       if (strong === -dir) continue; // not against a strong trend on the level timeframe
       if ((P.react && lv.react < P.react) || (P.sweep && lv.sw < P.sweep)) continue; // strong level with liquidity (ZQ)
       // the break, within the last `win` candles, after the level held for `clean` candles (admin's rule, 28 Nov 2026: a full-body break):
@@ -2254,10 +2277,8 @@ async function snrScan(sym, G, all, kind) {
   }
   if (!b) return;
   const lo = b.lv.v - SNRB.near * b.a, hi = b.lv.v + SNRB.near * b.a, d = digits(sym);
-  // the broken level (now support for a BUY, resistance for a SELL) and the other levels, for the chart and the EA
-  const lvls = snrLevels(G(kk.lt), { ...SNRB, ...kk }).levels.map((l) => [Number(l.v.toFixed(d)), l.n]);
-  const s = { dir: b.dir, entry: b.entry, sl: b.sl, zkey: b.key, zone: [Number(lo.toFixed(2)), Number(hi.toFixed(2))], order: "instant", setup: "SNR", life: kk.life, level: Number(b.lv.v.toFixed(d)), levels: lvls, lvFrom: b.lv.first, bt: b.bt, rt: b.rt,
-    note: `🤖 MEEGO AI · SNR breakout + retest · ${TFN(kk.lt)} ${b.dir > 0 ? "resistance" : "support"} ${b.lv.v.toFixed(2)} (${b.lv.n} touches) broken on ${TFN(kk.bt)}, price ran ${Math.round(b.run / pip(sym))} pips away, then came back to retest it and holds → ${b.dir > 0 ? "RBS" : "SBR"}` };
+  const s = { dir: b.dir, entry: b.entry, sl: b.sl, zkey: b.key, zone: [Number(lo.toFixed(2)), Number(hi.toFixed(2))], order: "instant", setup: "SNR", life: kk.life, level: Number(b.lv.v.toFixed(d)), va: { m: kk.lt, hi: b.dir > 0, t: (b.dir > 0 ? b.lv.A : b.lv.V).t }, lvFrom: b.lv.first, bt: b.bt, rt: b.rt,
+    note: `🤖 MEEGO AI · SNR breakout + retest · ${TFN(kk.lt)} ${b.dir > 0 ? "resistance" : "support"} ${b.lv.v.toFixed(2)} (${b.dir > 0 ? "A" : "V"} shape, ${b.lv.n} touches) broken on ${TFN(kk.bt)}, price ran ${Math.round(b.run / pip(sym))} pips away, then came back to retest it and holds → ${b.dir > 0 ? "RBS" : "SBR"}` };
   if (!(await reprice(s, sym))) return;
   const rp = Math.abs(s.entry - s.sl) / pip(sym);
   if (rp < kk.min || rp > kk.max) return;
@@ -2279,6 +2300,7 @@ function snrBounce(H, M, used, k) {
   let best = null;
   for (const lv of levels) {
     for (const dir of [1, -1]) {
+      if (!(dir > 0 ? lv.V : lv.A)) continue; // a BUY needs a support (V), a SELL a resistance (A)
       if (strong === -dir) continue;
       if ((P.react && lv.react < P.react) || (P.sweep && lv.sw < P.sweep)) continue; // strong level with liquidity (ZQ)
       if ((L.c - lv.v) * dir <= 0) continue; // price on the right side: above a support (BUY), below a resistance (SELL)
@@ -2331,9 +2353,8 @@ async function rejScan(sym, G, all, kind) {
   }
   if (!b) return;
   const lo = b.lv.v - SNRB.near * b.a, hi = b.lv.v + SNRB.near * b.a, d = digits(sym), side = b.dir > 0 ? "support" : "resistance";
-  const lvls = snrLevels(G(kk.lt), { ...SNRB, ...kk }).levels.map((l) => [Number(l.v.toFixed(d)), l.n]);
-  const s = { dir: b.dir, entry: b.entry, sl: b.sl, zkey: b.key, zone: [Number(lo.toFixed(2)), Number(hi.toFixed(2))], order: "instant", setup: "REJ", life: kk.life, level: Number(b.lv.v.toFixed(d)), levels: lvls, lvFrom: b.lv.first,
-    note: `🤖 MEEGO AI · SNR rejection · ${TFN(kk.lt)} ${side} ${b.lv.v.toFixed(2)} (${b.lv.n} touches, reaction ${b.lv.react.toFixed(1)}x ATR, ${b.lv.sw} liquidity sweeps) rejected again with a ${TFN(kk.bt)} pin bar / engulfing → ${b.dir > 0 ? "BUY" : "SELL"}` };
+  const s = { dir: b.dir, entry: b.entry, sl: b.sl, zkey: b.key, zone: [Number(lo.toFixed(2)), Number(hi.toFixed(2))], order: "instant", setup: "REJ", life: kk.life, level: Number(b.lv.v.toFixed(d)), va: { m: kk.lt, hi: b.dir < 0, t: (b.dir > 0 ? b.lv.V : b.lv.A).t }, lvFrom: b.lv.first,
+    note: `🤖 MEEGO AI · SNR rejection · ${TFN(kk.lt)} ${side} ${b.lv.v.toFixed(2)} (${b.dir > 0 ? "V" : "A"} shape, ${b.lv.n} touches, reaction ${b.lv.react.toFixed(1)}x ATR, ${b.lv.sw} liquidity sweeps) rejected again with a ${TFN(kk.bt)} pin bar / engulfing → ${b.dir > 0 ? "BUY" : "SELL"}` };
   if (!(await reprice(s, sym))) return;
   const rp = Math.abs(s.entry - s.sl) / pip(sym);
   if (rp < kk.min || rp > kk.max) return;
@@ -2516,7 +2537,7 @@ async function mapSave(sym, G) {
   }
   for (const tf of MAP.levelTf) {
     const c = G(tf); if (!c || c.length < 60) continue;
-    const lv = snrLevels(c).levels;
+    const lv = snrLevels(c).levels.filter((l) => (l.v > price ? l.A : l.V)); // support = V, resistance = A
     const up = lv.filter((l) => l.v > price).sort((x, y) => x.v - y.v).slice(0, MAP.each), dn = lv.filter((l) => l.v < price).sort((x, y) => y.v - x.v).slice(0, MAP.each);
     for (const l of up.concat(dn)) levels.push([tf, r(l.v), l.n, l.first || l.last]);
   }
@@ -3092,10 +3113,10 @@ async function eaFeed(key, q) {
     let mp = null;
     try { mp = JSON.parse(cfg["map_XAUUSD"] || "null"); } catch { mp = null; }
     if (mp && Date.now() - mp.t < 30 * 60000) {
-      const k = MAPK[cfg.map_view] || MAPK.Scalping, P = mp.price, near = (arr, side, val) => arr.filter((x) => side(x)).sort((x, y) => Math.abs(val(x) - P) - Math.abs(val(y) - P)).slice(0, MAP_NEAR);
+      const k = MAPK[cfg.map_view] || MAPK.Scalping, P = mp.price, near = (arr, side, val, n = MAP_NEAR) => arr.filter((x) => side(x)).sort((x, y) => Math.abs(val(x) - P) - Math.abs(val(y) - P)).slice(0, n);
       const zs = mp.zones.filter((z) => k.z.includes(z[0])), ls = mp.levels.filter((l) => k.l.includes(l[0]));
       const zones = [...near(zs, (z) => z[1] > 0, (z) => z[3]), ...near(zs, (z) => z[1] < 0, (z) => z[2])];
-      const levels = [...near(ls, (l) => l[1] > P, (l) => l[1]), ...near(ls, (l) => l[1] < P, (l) => l[1])];
+      const levels = [...near(ls, (l) => l[1] > P, (l) => l[1], MAP_LINES), ...near(ls, (l) => l[1] < P, (l) => l[1], MAP_LINES)];
       extra = [...zones.map((z) => ["Z", ...z].join("|")), ...levels.map((l) => ["L", ...l].join("|"))];
     }
   }
@@ -3508,15 +3529,16 @@ function chartSvg(o) {
   g.box(entry, sl, K.dn, { from: xs, op: 0.16, edge: false });
   if (far !== undefined) g.box(entry, far, K.up, { from: xs, op: 0.13, edge: false });
   if (snr) {
-    const gapMin = 26, used = [y(snr.key)], lv = (snr.levels || []).filter(([v]) => g.inside(v)); // other lines, at least 26 px apart
-    for (const side of [1, -1]) {
-      let k = 0;
-      for (const [v, t] of lv.filter(([v]) => (v - snr.key) * side > 0).sort((a, b) => (a[0] - b[0]) * side)) {
-        if (k >= 2 || used.some((u) => Math.abs(u - y(v)) < gapMin)) continue;
-        used.push(y(v)); k++;
-        const col = v > entry ? K.red : K.blue;
-        g.line(v, col, { width: 1.4, dash: "14 7", to: xs, tag: false });
-        g.front.push(g.text(18, y(v) - 6, 14, col, `${v > entry ? "RESISTANCE" : "SUPPORT"} ${v.toFixed(digits)} (${t}x)`, `${g.bold} ${g.halo}`));
+    // one setup = one SNR line (admin, 25 Dec 2026), with the V (support) or A (resistance) that made it
+    if (snr.va) {
+      const w = snr.va.m * 60000, [t0, t1, t2] = snr.va.t, mid = candles.map((c, i) => ({ c, i })).filter(({ c }) => c.t >= t1 - w && c.t < t1 + 2 * w), end = (t) => candles.findLastIndex((c) => c.t < t + w);
+      const i0 = end(t0), i2 = end(t2);
+      if (t0 >= candles[0].t && mid.length) {
+        const tip = mid.reduce((p, q) => ((snr.va.hi ? q.c.h > p.c.h : q.c.l < p.c.l) ? q : p));
+        if (i0 < tip.i && tip.i < i2) {
+          const off = snr.va.hi ? -7 : 7, ty = y(snr.va.hi ? tip.c.h : tip.c.l) + off;
+          g.front.push(`<path d="M${x(i0)} ${y(candles[i0].c) + off} L${x(tip.i)} ${ty} L${x(i2)} ${y(candles[i2].c) + off}" fill="none" stroke="#f5c542" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>`);
+        }
       }
     }
     // the traded line: its old role up to the breakout, its new role after it
@@ -3555,7 +3577,7 @@ async function signalChart(s) {
   const label = s.test ? "EA TEST" : s.setup === "SNR" ? "SNR " + s.kind.toUpperCase() : s.setup === "REJ" ? "REJECTION " + s.kind.toUpperCase() : s.setup === "BRK8" ? "8 AM BREAK" : s.setup === "KING" ? "ZONE KING" : s.setup === "QM" ? "QM REVERSAL" : s.setup === "CONT" ? "CONTINUATION" : s.setup === "PAT" ? String(s.pattern || "PATTERN") : s.nine ? "9:59 AM SETUP" : s.news === "pre" ? "NEWS" : s.news === "recovery" ? "RECOVERY" : s.news === "ai" ? "AI NEWS" : s.news === "after" ? "NEWS BREAKOUT" : (s.zq ? "S&D " : "") + s.kind.toUpperCase();
   const opts = {
     candles: list, dir: s.dir, entry: s.entry, sl: s.sl0 ?? s.sl, tps: s.tps || [s.tp], zone: Array.isArray(s.zone) && s.setup !== "SNR" && s.setup !== "REJ" ? s.zone : null, zoneFrom: zt, tf: min, digits: digits(s.sym), zq: s.zq, mss: s.mss,
-    snr: ((s.setup === "SNR" || s.setup === "REJ") && Array.isArray(s.zone)) || (s.setup === "CONT" && s.bt && s.level) ? { key: s.level ?? (s.zone[0] + s.zone[1]) / 2, levels: s.levels || [], zone: s.zone, bt: s.bt, rt: s.rt, from: s.lvFrom, rej: s.setup === "REJ" } : null,
+    snr: ((s.setup === "SNR" || s.setup === "REJ") && Array.isArray(s.zone)) || (s.setup === "CONT" && s.bt && s.level) ? { key: s.level ?? (s.zone[0] + s.zone[1]) / 2, va: s.va, zone: s.zone, bt: s.bt, rt: s.rt, from: s.lvFrom, rej: s.setup === "REJ" } : null,
     title: `${label} ${word} ${s.sym}`, sub: `${min === 60 ? "H1" : "M15"} · ${my.toISOString().slice(0, 10).split("-").reverse().join("/")} ${my.toISOString().slice(11, 16)} MYT${why ? " · " + why.slice(0, 90) : ""}`,
   };
   const svg = chartSvg(opts);
@@ -3586,7 +3608,8 @@ async function sendChart(chats, s) {
 // Same map the EA draws (app_settings map_XAUUSD, saved every scan). Per kind: Scalping M15 zones + M15 lines, Intraday M15/H1 zones + M15/H1 lines,
 // Swing H1/H4 zones + H4/D1 lines. Chart: M15 (Swing H1), last 70 candles plus room on the right.
 const MAPK = { Scalping: { z: [15, 60], l: [15], tf: "15min", m: 15 }, Intraday: { z: [15, 60], l: [15, 60], tf: "15min", m: 15 }, Swing: { z: [60, 240], l: [240, 1440], tf: "1h", m: 60 } };
-const MAP_NEAR = 2; // zones and SNR lines shown on each side of price (Telegram map and EA)
+const MAP_NEAR = 2; // zones shown on each side of price (Telegram map and EA)
+const MAP_LINES = 1; // SNR lines on each side: the nearest support and resistance only (admin, 25 Dec 2026)
 const MTF = (m) => (m >= 10080 ? "W1" : m >= 1440 ? "D1" : m >= 60 ? "H" + m / 60 : "M" + m);
 function mapChartSvg(candles, zones, levels, price, title, sub) {
   const cH = Math.max(...candles.map((c) => c.h)), cL = Math.min(...candles.map((c) => c.l)), room = (cH - cL) * 0.2, near = (v) => v <= cH + room && v >= cL - room;
@@ -3612,7 +3635,7 @@ async function sendMap(chatId, kind) {
   const levels = mp.levels.filter((l) => k.l.includes(l[0])).map(([tf, v, n, t]) => ({ tf, v, n, t }));
   const price = (await livePrice("XAUUSD").catch(() => null)) ?? mp.price, p = pip("XAUUSD"), d = (v) => Math.round(Math.abs(v - price) / p);
   const dz = zones.filter((z) => z.dir > 0).sort((a, b) => b.hi - a.hi).slice(0, MAP_NEAR), sz = zones.filter((z) => z.dir < 0).sort((a, b) => a.lo - b.lo).slice(0, MAP_NEAR);
-  const up = levels.filter((l) => l.v > price).sort((a, b) => a.v - b.v).slice(0, MAP_NEAR), dn = levels.filter((l) => l.v < price).sort((a, b) => b.v - a.v).slice(0, MAP_NEAR);
+  const up = levels.filter((l) => l.v > price).sort((a, b) => a.v - b.v).slice(0, MAP_LINES), dn = levels.filter((l) => l.v < price).sort((a, b) => b.v - a.v).slice(0, MAP_LINES);
   const text = [
     `🗺 <b>${kind.toUpperCase()} · ZONE MAP</b> (admin only)`,
     `Belum ada setup ${kind.toLowerCase()}. Ni zone dan line yang bot tengah tunggu · XAUUSD <code>${px(price, "XAUUSD")}</code>`,
