@@ -343,6 +343,7 @@ async function newsWeek(maxAgeMin = 180) {
     throw e;
   }
 }
+const NH_BTN = { reply_markup: { inline_keyboard: [[{ text: "🔎 Past news: why BUY / SELL", callback_data: "nh|home" }]] } };
 async function cmdNews(chatId, a) {
   if (!a.admin && !a.tier) return send(chatId, noPlan(a));
   let list;
@@ -350,7 +351,7 @@ async function cmdNews(chatId, a) {
   const my = (t) => new Date(t + 8 * 3600000);
   const todayStart = new Date(my(Date.now()).toISOString().slice(0, 10) + "T00:00:00Z").getTime() - 8 * 3600000;
   const shown = list.filter((e) => e.t >= todayStart);
-  if (!shown.length) return send(chatId, "📰 <b>MEEGO AI · News</b>\n\nNo more important USD news this week. ✅");
+  if (!shown.length) return send(chatId, "📰 <b>MEEGO AI · News</b>\n\nNo more important USD news this week. ✅", a.admin ? NH_BTN : {});
   const lines = ["📰 <b>MEEGO AI · News (USD)</b>", "Malaysia time · 🔴 high impact · 🟠 medium"];
   const next = shown.find((e) => e.impact === "High" && e.t > Date.now());
   if (next && next.t - Date.now() < 3 * 3600000) lines.push("", `⚠️ Next 🔴 news: <b>${esc(next.title)}</b> in <b>${Math.max(1, Math.round((next.t - Date.now()) / 60000))} min</b>`);
@@ -370,7 +371,7 @@ async function cmdNews(chatId, a) {
     }
   }
   lines.push("", "F = forecast · P = previous", "🔮 The early call can change. The final call comes 2 min before 🔴 news.");
-  return send(chatId, lines.join("\n"));
+  return send(chatId, lines.join("\n"), a.admin ? NH_BTN : {});
 }
 // Malaysia date of a time, e.g. "Wed, 25 Nov 2026"
 const myDay = (t, o = { weekday: "short", day: "numeric", month: "short", year: "numeric" }) => new Date(t + 8 * 3600000).toLocaleDateString("en-GB", { ...o, timeZone: "UTC" });
@@ -1203,6 +1204,7 @@ async function newsAlert() {
   const now = Date.now();
   await newsRecovery().catch((e) => console.error("news recovery failed", e));
   await newsAfter().catch((e) => console.error("after-news setup failed", e));
+  await newsReview().catch((e) => console.error("news review failed", e));
   if (!marketOpen(new Date(now), "XAUUSD")) return;
   const list = await newsWeek(100000).catch(() => []);
   const high = list.filter((e) => e.impact === "High" && e.t > now);
@@ -1276,6 +1278,146 @@ async function newsRecovery() {
       kind: "Scalping", sym: s.sym, dir, entry: e0, sl: sl0, ...tpPlan(s.sym, dir, e0, sl0),
       score: 5, order, pending: order === "limit", expire: 2, news: "recovery", note: `🤖 MEEGO AI · Recovery after news spike: follow the spike, enter on the pullback · same lot, never bigger`,
       status: "running", auto: true, time: Date.now(), src: srcNow(), closedAt: null } });
+  }
+}
+/* ---------- 🔎 Past news: why gold went BUY or SELL (admin only, 25 Dec 2026) ---------- */
+// Numbers: MQL5 economic calendar. Moves: MT5 gold M15, from the open of the news candle to the close after 15 min / 1 h / 4 h. Nov 2022 - Dec 2026.
+// The number that explained gold best comes first: NFP = the jobs number (74% after 15 min), CPI = core (75%), then the others only when it was equal to the forecast.
+// Nothing known BEFORE the news worked: forecast vs previous 50% of 531, trend 50%, earlier US data 48-52%. So this explains the past, it is not a signal.
+const NEWS_HIST = {
+  "NFP": {"n":47,"u":47,"ok":[74,70,53],"late":83,"avg":168,"flip":30,"rows":["2026-12-04|-6,37,144;4,4.1,4.1;0.2,0.2,0.4|720,777,1299","2026-11-06|165,55,60;4.1,4.2,4.2;0.4,0.2,0.3|-115,-277,7","2026-10-02|29,52,133;4.2,4.1,4.1;0.1,0.3,0.3|230,59,-513","2026-09-04|162,41,21;4.1,4.1,4.1;0.3,0.2,0.2|-790,-604,-388","2026-08-07|-23,41,20;4.1,4.2,4.2;0.1,0.3,0.3|574,467,278","2026-07-02|57,43,129;4.2,4.2,4.3;0.3,0.3,0.3|672,477,510","2026-06-05|172,77,179;4.3,4.2,4.3;0.3,0.3,0.2|-191,-604,-1354","2026-05-08|115,90,185;4.3,4.3,4.3;0.2,0.3,0.2|135,168,73","2026-03-06|-92,79,126;4.4,4.2,4.3;0.4,0.2,0.4|381,213,590","2026-02-11|130,89,48;4.3,4.2,4.4;0.4,0.3,0.1|-233,-124,41","2026-01-09|50,100,56;4.4,4.8,4.5;0.3,0.3,0.2|139,214,308","2025-12-16|64,120,-105;4.6,4.3,4.4;0.1,0.4,0.4|31,245,17"]},
+  "CPI": {"n":48,"u":44,"ok":[68,66,57],"late":53,"avg":122,"flip":25,"rows":["2026-12-10|-0.1,0.1,0.4;0.2,0.2,0.3|-179,-160,-857","2026-11-10|0.4,0.5,0.6;0.3,0.2,0.3|-151,-195,-509","2026-10-14|0.6,0.6,0.4;0.3,0.2,0.3|-598,-629,-728","2026-09-11|0.4,0,0.1;0.3,0.2,0.2|128,491,137","2026-08-12|0.1,0.2,-0.4;0.2,0.2,0|14,-88,-40","2026-07-14|-0.4,0.5,0.5;0,0.2,0.2|605,491,270","2026-06-10|0.5,0.5,0.6;0.2,0.2,0.4|193,88,-135","2026-05-12|0.6,0.7,0.9;0.4,0.1,0.2|54,-66,-291","2026-04-10|0.9,0.3,0.3;0.2,0.2,0.2|98,129,-44","2026-03-11|0.3,0.3,0.2;0.2,0.2,0.3|-162,126,-98","2026-02-13|0.2,0.2,0.3;0.3,0.1,0.2|171,356,505","2026-01-13|0.3,,0.3;0.2,,0.2|167,169,86"]},
+  "PPI": {"n":49,"u":48,"ok":[52,60,46],"late":39,"avg":57,"flip":47,"rows":["2026-12-15|-0.1,0.4,0.1;0.4,0.3,0|-176,-244,-38","2026-11-13|0.3,0.4,1.4;0.3,0.4,0.8|79,78,17","2026-10-15|1.3,0,0.5;0.7,0.4,0.2|-78,24,-31","2026-09-10|0.4,-0.3,0.1;0.2,0.6,0.3|-230,-64,-8","2026-08-13|0,0.5,-0.1;0.2,0.2,0.4|9,-61,-286","2026-07-15|-0.3,1.6,0.6;0.2,0.2,0.1|237,165,-47","2026-06-11|1.1,1,1.1;0.4,0.3,0.7|43,64,107","2026-05-13|1.4,0.4,0.7;1,0.5,0.2|-19,40,221","2026-04-14|0.5,0.9,0.5;0.1,0.6,0.3|-1,141,476","2026-03-18|0.7,0.5,0.5;0.5,1.1,0.8|115,-8,295","2026-02-27|0.5,0.5,0.4;0.8,1,0.6|-188,-35,-57","2026-01-30|0.5,0.5,0.2;0.7,-0.6,0|118,462,-999"]},
+  "Core PCE": {"n":48,"u":31,"ok":[48,58,61],"late":46,"avg":57,"flip":46,"rows":["2026-12-23|0.2,0.3,0.3|-149,-252,4","2026-11-25|0.3,0.3,0.3|-324,-382,-85","2026-10-29|0.3,0.2,0.3|-38,47,-62","2026-09-30|0.2,0.2,0.1|213,0,-323","2026-08-26|0.2,0.2,0.1|-84,-196,-360","2026-07-30|0.1,0.4,0.3|0,31,388","2026-06-25|0.3,0.1,0.3|215,382,565","2026-05-28|0.2,0.2,0.3|161,425,1144","2026-04-30|0.3,0.3,0.4|-34,44,-212","2026-04-09|0.4,0.4,0.4|59,147,548","2026-03-13|0.4,0.3,0.4|36,-196,-524","2026-02-20|0.4,0.2,0.2|26,130,359"]},
+  "GDP": {"n":47,"u":39,"ok":[67,64,62],"late":70,"avg":71,"flip":32,"rows":["2026-12-23|4.3,4.3,4.3|-149,-252,4","2026-11-25|4.3,3.4,3.4|-324,-382,-85","2026-10-29|3.4,1.4,2.2|-38,47,-62","2026-09-30|2.2,1.5,1.5|213,0,-323","2026-08-26|1.5,1.5,1.5|-84,-196,-360","2026-07-30|1.5,1.7,2.1|0,31,388","2026-06-25|2.1,1.6,1.6|215,382,565","2026-05-28|1.6,2,2|161,425,1144","2026-04-30|2,-0.2,0.5|-34,44,-212","2026-04-09|0.5,0.7,0.7|59,147,548","2026-03-13|0.7,1.4,1.4|36,-196,-524","2026-02-20|1.4,4.2,4.4|26,130,359"]},
+  "Retail Sales": {"n":50,"u":50,"ok":[40,56,46],"late":36,"avg":64,"flip":34,"rows":["2026-12-16|0,0.3,0.3;0,1.3,0.6|-47,35,-183","2026-11-17|0.2,0.3,0.8;0.6,0.7,1.1|-112,42,106","2026-10-15|0.8,1.2,1.3;0.9,0.6,1.4|-78,24,-31","2026-09-16|1.2,0.3,-0.5;1.4,0.5,-0.2|43,125,65","2026-08-14|-0.6,0,0.2;-0.3,0.1,-0.2|-72,44,75","2026-07-16|0.2,-0.2,1;-0.2,0.6,1|-222,-193,-374","2026-06-17|0.9,-0.1,0.4;0.8,0.3,0.7|69,107,405","2026-05-14|0.5,1.2,1.6;0.7,1.5,1.9|-50,-148,-258","2026-04-21|1.7,0.6,0.7;1.9,0.4,0.7|-19,-59,-599","2026-04-01|0.6,0.3,-0.1;0.5,0.3,0|125,8,412","2026-03-06|-0.2,-0.3,0;0,0.1,0|381,213,590","2026-02-10|0,0.1,0.6;0,0.2,0.4|151,324,-11"]},
+  "ISM Mfg": {"n":50,"u":47,"ok":[53,47,55],"late":55,"avg":53,"flip":24,"rows":["2026-12-01|55.4,55.1,55.5;70.2,73.2,75.2|-306,-464,-432","2026-11-02|55.5,54.7,54.5;75.2,80.7,77.9|-86,-68,-110","2026-10-01|54.5,56,54.6;77.9,76.3,71.1|-112,-21,53","2026-09-01|54.6,55.2,55.6;71.1,63.5,71.1|49,-50,-223","2026-08-03|55.6,53,53.3;71.1,65.7,73|7,38,-19","2026-07-01|53.3,,54;73,,82.1|35,40,-213","2026-06-01|54,50.3,52.7;82.1,87.9,84.6|124,98,387","2026-05-01|52.7,49.8,52.7;84.6,82.6,78.3|307,66,41","2026-04-01|52.7,52.2,52.4;78.3,73.6,70.5|70,233,369","2026-03-02|52.4,53,52.6;70.5,62.2,59|0,-179,-185","2026-02-02|52.6,47.4,47.9;59,58.4,58.5|-73,-990,-613","2026-01-05|47.9,,48.2;58.5,,58.5|127,121,121"]},
+  "ISM Services": {"n":48,"u":45,"ok":[62,53,62],"late":40,"avg":60,"flip":44,"rows":["2026-12-03|55.8,55.2,54.5;68.5,69.8,73|55,-128,-66","2026-11-04|54.5,55.2,54.9;73,69.5,74|-49,115,238","2026-10-05|54.9,54.7,55.4;74,76.9,72.6|67,113,11","2026-09-03|55.4,53.8,54.1;72.6,68.2,70.3|-17,144,156","2026-08-05|54.1,54.3,54;70.3,62,67.7|249,395,456","2026-07-06|54,,54.5;67.7,,71.3|-1,-26,205","2026-06-03|54.5,53.6,53.6;71.3,72.1,70.7|81,108,-74","2026-05-05|53.6,54.6,54;70.7,67.4,70.7|-57,30,-195","2026-03-04|56.1,52.3,53.8;63,65.5,66.6|-122,46,-132","2026-02-04|53.8,51.8,53.8;66.6,67.5,65.1|44,-657,-587","2026-01-07|54.4,,52.6;64.3,,65.4|-168,27,86","2025-12-03|52.6,52.4,52.4;65.4,71.3,70|64,51,-143"]},
+  "ADP": {"n":50,"u":48,"ok":[54,48,52],"late":52,"avg":47,"flip":34,"rows":["2026-12-02|76,88,86|128,142,53","2026-11-04|86,64,90|-22,12,234","2026-09-30|90,41,38|-14,80,-336","2026-09-02|38,14,44|32,64,393","2026-08-05|44,-12,98|79,-94,369","2026-07-01|98,,122|41,-4,608","2026-06-03|122,,105|-63,32,-199","2026-05-06|109,26,61|99,101,103","2026-04-01|62,20,63|-76,-119,315","2026-03-04|63,11,22|-11,-283,-464","2026-02-04|22,7,41|184,175,-1092","2026-01-07|41,3,-31|85,137,266"]},
+  "JOLTS": {"n":50,"u":50,"ok":[62,52,64],"late":64,"avg":74,"flip":38,"rows":["2026-12-01|7.739,7.039,7.525|-306,-464,-432","2026-11-03|7.523,6.779,7.19|-90,-82,-164","2026-09-29|7.079,7.106,7.335|89,131,-134","2026-09-01|7.271,7.496,7.182|49,-50,-223","2026-08-04|7.359,6.948,7.537|58,-6,19","2026-06-30|7.594,6.822,7.585|140,77,11","2026-06-02|7.618,6.79,6.887|17,15,-180","2026-05-05|6.866,6.913,6.922|-57,30,-195","2026-03-31|6.882,6.926,7.24|79,-81,474","2026-03-13|6.946,7.116,6.55|272,-71,45","2026-02-05|6.542,7.536,6.928|-178,-282,122","2026-01-07|7.146,7.381,7.449|-168,27,86"]},
+  "Jobless Claims": {"n":202,"u":197,"ok":[63,53,58],"late":62,"avg":61,"flip":38,"rows":["2026-12-17|181,,195|-102,-222,50","2026-10-22|194,198,200|77,33,-257","2026-10-15|199,192,198|-78,24,-31","2026-10-08|197,190,199|-120,-78,-135","2026-10-01|197,192,198|28,-121,-121","2026-09-24|197,189,198|3,48,39","2026-09-17|196,199,206|-207,-143,-136","2026-09-10|206,211,207|-230,-64,-8","2026-09-03|206,213,204|212,332,465","2026-08-27|203,216,207|-79,-53,120","2026-08-20|206,206,212|73,122,499","2026-08-13|209,213,200|9,-61,-286"]},
+  "FOMC": {"n":34,"u":14,"ok":[71,43,43],"late":83,"avg":137,"flip":38,"rows":["2026-12-09|4.25,,4|-625,52,372","2026-10-28|4,,4|184,421,213","2026-09-16|4,,3.75|-481,-975,-919","2026-07-29|3.75,,3.75|370,629,444","2026-06-17|3.75,,3.75|-956,-938,-1130","2026-04-29|3.75,,3.75|-221,-96,45","2026-03-18|3.75,,3.75|40,-100,-163","2026-01-28|3.75,,3.75|133,414,2291","2025-12-10|3.75,,4|176,220,378","2025-10-29|4,,4.25|14,-235,-162","2025-09-17|4.25,,4.5|17,-356,-233","2025-07-30|4.5,,4.5|-27,-218,-231"]},
+};
+const NEWS_INFO = {
+  NFP: { name: "NFP (US jobs)", is: /^non-farm employment|^unemployment rate|average hourly/i, parts: [["nonfarm-payrolls", "Jobs", 1, "K"], ["unemployment-rate", "Unemployment", -1, "%"], ["average-hourly-earnings-mm", "Wages", 1, "%"]] },
+  CPI: { name: "CPI (inflation)", is: /\bCPI\b/i, main: [1, 0], parts: [["consumer-price-index-mm", "CPI", 1, "%"], ["consumer-price-index-ex-food-energy-mm", "Core CPI", 1, "%"]] },
+  FOMC: { name: "FOMC (interest rate)", is: /federal funds rate|fomc statement/i, rate: true, parts: [["fed-interest-rate-decision", "Rate", 1, "%"]] },
+  GDP: { name: "GDP (economy)", is: /\bGDP\b(?!.*price)/i, parts: [["gross-domestic-product-qq", "GDP", 1, "%"]] },
+  "Core PCE": { name: "Core PCE (inflation)", is: /core pce/i, parts: [["core-pce-price-index-mm", "Core PCE", 1, "%"]] },
+  PPI: { name: "PPI (factory prices)", is: /\bPPI\b/i, parts: [["producer-price-index-mm", "PPI", 1, "%"], ["producer-price-index-ex-food-energy-mm", "Core PPI", 1, "%"]] },
+  "Retail Sales": { name: "Retail Sales", is: /retail sales/i, parts: [["retail-sales-mm", "Retail sales", 1, "%"], ["retail-sales-ex-autos-mm", "Without cars", 1, "%"]] },
+  "ISM Mfg": { name: "ISM Manufacturing", is: /^ism manufacturing/i, parts: [["ism-manufacturing-pmi", "PMI", 1, ""], ["ism-prices-paid", "Prices", 1, ""]] },
+  "ISM Services": { name: "ISM Services", is: /^ism services/i, parts: [["ism-non-manufacturing-pmi", "PMI", 1, ""], ["ism-non-manufacturing-prices", "Prices", 1, ""]] },
+  JOLTS: { name: "JOLTS (job openings)", is: /jolts/i, parts: [["jolts-job-openings", "Openings", 1, "M"]] },
+  ADP: { name: "ADP (private jobs)", is: /^adp non-farm/i, parts: [["adp-nonfarm-employment-change", "Jobs", 1, "K"]] },
+  "Jobless Claims": { name: "Jobless Claims", is: /unemployment claims|jobless claims/i, parts: [["initial-jobless-claims", "Claims", -1, "K"]] },
+};
+const nhKeys = Object.keys(NEWS_INFO);
+// "2026-12-04|actual,forecast,previous;...|15m,1h,4h pips"
+function nhParse(row) {
+  const [d, nums, mv] = row.split("|");
+  return { d, parts: nums.split(";").map((p) => p.split(",").map((v) => (v === "" ? null : Number(v)))), mv: mv.split(",").map(Number) };
+}
+// Why: which number decided, what it did to USD, and where gold should go because of it (dir 0 = the numbers give no reason)
+function nhWhy(key, parts) {
+  const info = NEWS_INFO[key];
+  for (const i of info.main ?? parts.map((_, k) => k)) {
+    const [a, f, p] = parts[i] ?? [], ref = info.rate ? p : f;
+    if (a == null || ref == null || a === ref) continue;
+    const up = a > ref, usd = (up ? 1 : -1) * info.parts[i][2];
+    return { i, dir: -usd, txt: `${info.rate ? `Rate ${up ? "raised" : "cut"}` : `${info.parts[i][1]} ${up ? "higher" : "lower"} than forecast`} → USD ${usd > 0 ? "strong" : "weak"} → gold ${usd > 0 ? "DOWN" : "UP"}` };
+  }
+  return { dir: 0, txt: info.rate ? "Rate not changed: gold moved on the Fed's words" : "Same as forecast (or no forecast): the numbers give no reason" };
+}
+const nhPips = (v) => `${v > 0 ? "+" : ""}${v}`;
+function nhLines(key, r) {
+  const info = NEWS_INFO[key], w = nhWhy(key, r.parts), m = r.mv[0], got = Math.sign(m);
+  const nums = info.parts.map(([, n, , u], i) => {
+    const [a, f, p] = r.parts[i] ?? [], x = (v) => `${v}${u}`;
+    return a == null ? "" : `${n} <b>${x(a)}</b>${f != null ? ` (forecast ${x(f)})` : p != null ? ` (before ${x(p)})` : ""}`;
+  }).filter(Boolean);
+  return [
+    `<b>${myDay(Date.parse(r.d + "T12:00:00Z"), { day: "numeric", month: "short", year: "numeric" })}</b> · ${got > 0 ? "🟢 <b>BUY</b>" : got < 0 ? "🔴 <b>SELL</b>" : "⚪ <b>FLAT</b>"} ${nhPips(m)} pips`,
+    `📋 ${nums.join(" · ") || "No numbers"}`,
+    `💡 ${w.txt}${w.dir && got ? (w.dir === got ? " ✅" : "\n❗ Gold did the opposite, so something else moved it") : ""}`,
+    `⏱ 1h ${nhPips(r.mv[1])} · 4h ${nhPips(r.mv[2])}`,
+  ];
+}
+// "clear" needs enough releases and must also hold in the last 2 years
+const nhGrade = (h) => (h.ok[0] < 58 ? "⚪ no pattern" : h.u < 20 ? "🟡 too few releases" : h.ok[0] >= 65 && h.late >= 60 ? "✅ clear" : "🟡 weak");
+async function nhSaved() {
+  const { data } = await db.from("app_settings").select("value").eq("key", "news_hist").maybeSingle();
+  try { return JSON.parse(data?.value || "{}") || {}; } catch (_) { return {}; }
+}
+const nhRows = (key, saved) => [...new Map([...(saved[key] ?? []), ...NEWS_HIST[key].rows].map((r) => [r.slice(0, 10), r])).values()].sort().reverse();
+async function nhHome(chatId, msgId) {
+  const b = nhKeys.map((k) => ({ text: k, callback_data: `nh|${k}|0` })), rows = [];
+  while (b.length) rows.push(b.splice(0, 3));
+  return setPage(chatId, msgId, [
+    "🔎 <b>PAST NEWS: WHY BUY, WHY SELL</b>",
+    "Gold after US news, Nov 2022 to Dec 2026",
+    "",
+    "<b>The basic rule</b>",
+    "🔴 Number higher than forecast → USD strong → <b>SELL</b>",
+    "🟢 Number lower than forecast → USD weak → <b>BUY</b>",
+    "(Unemployment and claims are the other way round)",
+    "",
+    "<b>How often gold followed it (first 15 min)</b>",
+    ...nhKeys.map((k) => ({ k, p: NEWS_HIST[k].ok[0] })).sort((x, y) => y.p - x.p).map(({ k, p }) => `${nhGrade(NEWS_HIST[k]).split(" ")[0]} ${k} · <b>${p}%</b>`),
+    "",
+    "⚠️ This is known only <b>after</b> the number is out. Before the news, the forecast alone was right 50% of the time.",
+    "",
+    "Tap a news to see each release:",
+  ].join("\n"), rows);
+}
+async function nhPage(chatId, msgId, key, from) {
+  if (!nhKeys.includes(key)) return nhHome(chatId, msgId);
+  const h = NEWS_HIST[key], info = NEWS_INFO[key];
+  const rows = nhRows(key, await nhSaved()), n = 5, at = Math.max(0, Math.min(from || 0, rows.length - 1)), m = info.parts[info.main?.[0] ?? 0], better = m[2] > 0 ? "higher" : "lower", worse = m[2] > 0 ? "lower" : "higher";
+  const nav = [...(at ? [{ text: "◀️ Newer", callback_data: `nh|${key}|${Math.max(0, at - n)}` }] : []), ...(at + n < rows.length ? [{ text: "Older ▶️", callback_data: `nh|${key}|${at + n}` }] : [])];
+  return setPage(chatId, msgId, [
+    `🔎 <b>${esc(info.name)}</b>`,
+    "",
+    info.rate ? "🔴 Rate raised → SELL · 🟢 Rate cut → BUY" : `🔴 ${m[1]} ${better} than forecast → SELL\n🟢 ${m[1]} ${worse} than forecast → BUY`,
+    `Gold followed it: 15 min <b>${h.ok[0]}%</b> · 1h <b>${h.ok[1]}%</b> · 4h <b>${h.ok[2]}%</b>`,
+    `Last 2 years (15 min): <b>${h.late}%</b> · ${nhGrade(h)}`,
+    `Average first 15 min: <b>${h.avg} pips</b> · 4h later on the other side: <b>${h.flip}%</b>`,
+    `<i>${h.u} releases with a reason, of ${h.n}</i>`,
+    ...rows.slice(at, at + n).flatMap((r) => ["", ...nhLines(key, nhParse(r))]),
+  ].join("\n"), [nav, [{ text: "⬅️ All news", callback_data: "nh|home" }]].filter((r) => r.length));
+}
+// The published numbers for one release from the MQL5 calendar; null = not there yet
+async function nhNumbers(slug, day) {
+  const r = await fetch(`https://www.mql5.com/en/economic-calendar/united-states/${slug}/export`, { headers: { "User-Agent": "Mozilla/5.0" } });
+  if (!r.ok) throw new Error(`calendar ${r.status}`);
+  const row = (await r.text()).split(/\r?\n/).find((l) => l.startsWith(day.replaceAll("-", ".") + "\t"));
+  if (!row) return null;
+  const v = row.split("\t").slice(1, 4).map((x) => (x?.trim() ? Number(x) : null));
+  while (v.length < 3) v.push(null);
+  return v[0] === null ? null : v;
+}
+// 4 hours after a 🔴 news: work out what happened and why, keep it, tell the admin
+async function newsReview() {
+  const now = Date.now(), M15 = 900000;
+  if (new Date(now).getUTCMinutes() % 10) return; // every 10 minutes is enough
+  const evs = (await newsWeek(100000).catch(() => [])).filter((e) => e.impact === "High" && now - e.t > 4 * 3600000 + 300000 && now - e.t < 40 * 3600000);
+  if (!evs.length) return;
+  const saved = await nhSaved(), m15 = await candles("XAUUSD", "15min");
+  for (const key of nhKeys) {
+    const info = NEWS_INFO[key], ev = evs.filter((e) => info.is.test(e.title)).at(-1);
+    if (!ev) continue;
+    const day = new Date(ev.t).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+    if (nhRows(key, saved).some((r) => r.startsWith(day))) continue;
+    const i = m15.findIndex((x) => x.t === ev.t);
+    if (i < 0 || i + 16 >= m15.length) continue; // the 4 hours aren't complete in our candles yet
+    let parts;
+    try { parts = await Promise.all(info.parts.map((p) => nhNumbers(p[0], day))); } catch (e) { console.error("news numbers", key, e); continue; }
+    if (!parts[info.main?.[0] ?? 0]) continue; // not published there yet, try again later
+    const mv = [1, 4, 16].map((n) => Math.round((m15[i + n - 1].c - m15[i].o) / pip("XAUUSD")));
+    const row = [day, parts.map((p) => (p ?? [null, null, null]).map((v) => v ?? "").join(",")).join(";"), mv.join(",")].join("|");
+    saved[key] = [row, ...(saved[key] ?? [])].slice(0, 40);
+    await db.from("app_settings").upsert({ key: "news_hist", value: JSON.stringify(saved) }); // first, so it is never sent twice
+    for (const id of await adminIds()) await send(id, [`🔎 <b>NEWS RESULT · ${esc(info.name)}</b>`, "", ...nhLines(key, nhParse(row))].join("\n"), { reply_markup: { inline_keyboard: [[{ text: `📚 Past ${key}`, callback_data: `nh|${key}|0` }]] } });
   }
 }
 /* ---------- 9:59 AM setup (Malaysia): follow the 9-10 AM H1 candle when it is big enough and on the trend side of the H1 MA50 ---------- */
@@ -2748,6 +2890,7 @@ async function onCallback(q) {
     return cmdAdmin(chatId, a, "/announce " + st.step.slice("set|annok|".length));
   }
   if (kind === "set") return setTap(chatId, a, msgId, x, y);
+  if (kind === "nh") return x === "home" ? nhHome(chatId, msgId) : nhPage(chatId, msgId, x, Number(y));
   if (kind === "pa" || kind === "pr") return decidePayment(chatId, msgId, x, kind === "pa");
   const edit = (text, markup) => tg("editMessageText", { chat_id: chatId, message_id: msgId, text, parse_mode: "HTML", reply_markup: markup ?? { inline_keyboard: [] } });
   if (kind === "t") return edit(`Customer: <b>${esc(showRef(x))}</b>\nPlan: <b>${esc(y)}</b>\n\nHow long?`, dayButtons(x, y));
