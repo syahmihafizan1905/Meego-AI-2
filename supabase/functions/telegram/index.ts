@@ -294,7 +294,7 @@ async function cmdSignal(chatId, a, kind) {
   const prices = { now: true };
   for (const s of list.slice(0, 3)) await sendLive(chatId, s, kindOf(kind).title, await priceOf(s.sym, prices));
 }
-/* ---------- live signal messages: pips follow the broker's price every time the EA sends it (about 30 s), else every 5 minutes, plus a Refresh button ---------- */
+/* ---------- live signal messages: pips follow the broker's price every time the EA sends it (EA 1.40: 5 s while a signal runs), else every 5 minutes, plus a Refresh button ---------- */
 const LIVE_KB = (id) => ({ inline_keyboard: [[{ text: "🔄 Refresh", callback_data: `lv|${id}` }]] });
 async function priceOf(sym, cache = {}) {
   if (!(sym in cache)) cache[sym] = await showPrice(sym, cache.now).catch(() => null) ?? (await candles(sym, "1min").catch(() => [])).slice(-1)[0]?.c;
@@ -332,6 +332,7 @@ async function refreshLive() {
   const { data: sigs } = await db.from("signals").select("id,data").in("id", ids);
   const byId = Object.fromEntries((sigs ?? []).map((r) => [r.id, { id: r.id, ...r.data }]));
   const cache = {};
+  if (rows.some((r) => byId[r.signal_id] && byId[r.signal_id].status !== "running")) await new Promise((r) => setTimeout(r, 1500)); // a live update that is on its way must not overwrite the result
   for (const row of rows) {
     const s = byId[row.signal_id];
     if (!s) { await db.from("tg_live").delete().eq("chat_id", row.chat_id).eq("message_id", row.message_id); continue; }
@@ -340,22 +341,29 @@ async function refreshLive() {
   }
 }
 // A new broker price has arrived: update the running messages. 5 at a time, at most 20 a second and 20 seconds; with more messages than that the next price goes on where this one stopped
-async function liveTick() {
-  const start = Date.now(), { data: c } = await db.from("app_settings").select("value").eq("key", "live_tick").maybeSingle();
-  let st = {}; try { st = JSON.parse(c?.value || "{}"); } catch (_) { st = {}; }
-  if (start - (st.at || 0) < 8000 || start < (st.until || 0)) return; // just done, or still busy
+// Gold only (the price is given), and small reads: the free plan allows 5 GB and 500,000 calls a month
+const FAST_SEC = 5, SLOW_SEC = 15, FAST_DAY = 8000; // after 8,000 fast prices in a day (about 11 hours) every 15 s
+let LT = {}; // the last state this copy of the function has seen
+const fastSec = () => (LT.day === today() && LT.n >= FAST_DAY ? SLOW_SEC : FAST_SEC);
+async function liveTick(price) {
+  const start = Date.now(), { data: c } = await db.from("app_settings").select("key,value").in("key", ["live_tick", "data_source"]);
+  const val = (k) => (c ?? []).find((r) => r.key === k)?.value;
+  let st = {}; try { st = JSON.parse(val("live_tick") || "{}"); } catch (_) { st = {}; }
+  LT = st;
+  if (!(price > 0) || val("data_source") !== "broker") return;
+  if (start - (st.at || 0) < 3500 || start < (st.until || 0)) return; // just done, or still busy
+  const day = today(), used = (st.day === day ? st.n || 0 : 0) + 1;
   const { data } = await db.from("tg_live").select("*").order("created_at", { ascending: true }).limit(2000), rows = data ?? [];
   if (!rows.length) return;
-  const save = (v) => db.from("app_settings").upsert({ key: "live_tick", value: JSON.stringify(v) });
+  const save = (v) => db.from("app_settings").upsert({ key: "live_tick", value: JSON.stringify(LT = { ...v, day, n: used }) });
   let i = (st.i || 0) < rows.length ? st.i || 0 : 0, n = 0, wait = 0;
   await save({ at: start, until: start + 25000, i });
-  const cache = {};
+  const cache = { XAUUSD: price };
   while (n < rows.length && Date.now() - start < 20000) {
     const part = rows.slice(i, i + 5);
     const { data: sigs } = await db.from("signals").select("id,data").in("id", [...new Set(part.map((r) => r.signal_id))]); // read again for every part, so a signal that has just closed isn't shown as running
     const byId = Object.fromEntries((sigs ?? []).map((r) => [r.id, { id: r.id, ...r.data }]));
-    const run = part.filter((r) => byId[r.signal_id]?.status === "running"), t = Date.now(); // finished ones are left to refreshLive
-    if (run.length) await priceOf(byId[run[0].signal_id].sym, cache);
+    const run = part.filter((r) => byId[r.signal_id]?.status === "running" && byId[r.signal_id].sym === "XAUUSD"), t = Date.now(); // finished ones are left to refreshLive
     const res = await Promise.all(run.map((r) => editLive(r, byId[r.signal_id], cache).catch(() => null)));
     n += part.length; i += part.length; if (i >= rows.length) i = 0;
     if (res.includes(false)) { wait = 60000; break; }
@@ -3053,6 +3061,21 @@ async function cmdData(chatId, opt = "") {
   }
   return send(chatId, out.join("\n"));
 }
+const midOf = (q) => (Number(q.get("bid")) + Number(q.get("ask"))) / 2;
+// Only the price, from the admin's EA 1.40+ while a gold signal runs. Answer: F|seconds until the next one (0 = stop, the 30-second check starts it again)
+const PXK = new Map();
+async function eaPrice(key, q) {
+  const txt = (body, status = 200) => new Response(body, { status, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+  if (!/^[a-f0-9]{32}$/.test(String(key || ""))) return txt("ERR|bad key", 403);
+  if (!(PXK.get(key) > Date.now())) {
+    const { data: u } = await db.from("telegram_users").select("is_admin").eq("ea_key", key).maybeSingle();
+    if (!u?.is_admin) return txt("ERR|not allowed", 403);
+    PXK.clear(); PXK.set(key, Date.now() + 60000);
+  }
+  if (await brokerPrice(q) !== FEED) return txt("F|0");
+  EdgeRuntime.waitUntil(liveTick(midOf(q)).catch((e) => console.error("live tick", e)));
+  return txt("F|" + fastSec());
+}
 async function eaFeed(key, q) {
   const txt = (body, status = 200) => new Response(body, { status, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
   if (!/^[a-f0-9]{32}$/.test(String(key || ""))) return txt("ERR|bad key", 403);
@@ -3060,13 +3083,21 @@ async function eaFeed(key, q) {
   if (!u) return txt("ERR|unknown key (send /ea in the bot)", 403);
   const a = { ...u, admin: !!u.is_admin, ...planOf(u) };
   if (!a.admin && !a.tier) return txt("ERR|plan ended (renew in the bot)", 403);
-  if (a.admin && q?.get("b") && await brokerPrice(q).catch((e) => console.error("broker price", e)) === FEED) EdgeRuntime.waitUntil(liveTick().catch((e) => console.error("live tick", e)));
-  const { data } = await db.from("signals").select("id,data").order("updated_at", { ascending: false }).limit(150);
-  const since = Date.now() - 72 * 3600000;
+  let feed = 0;
+  if (a.admin && q?.get("b") && await brokerPrice(q).catch((e) => console.error("broker price", e)) === FEED) feed = midOf(q);
+  if (feed) EdgeRuntime.waitUntil(liveTick(feed).catch((e) => console.error("live tick", e)));
+  const since = Date.now() - 72 * 3600000, all = () => db.from("signals").select("id,data").order("updated_at", { ascending: false }).limit(150);
+  let { data, error } = await all().or(`data->>status.eq.running,updated_at.gte.${new Date(since).toISOString()}`); // only what the EA needs
+  if (error) { console.error("ea feed filter", error); ({ data } = await all()); }
   const n = (v) => (Number.isFinite(Number(v)) ? String(Number(v)) : "0");
   const rows = (data ?? []).map((r) => ({ id: r.id, ...r.data })).filter((x) => x && x.sym && (x.status === "running" || (x.closedAt || x.time) >= since) && canSeeSignal(a, x));
   const lines = rows.map((x) => ["S", x.id, x.kind, x.news || "", x.sym, x.dir, x.order || "instant", x.status, x.pending ? 1 : 0, n(x.entry), n(x.sl0 ?? x.sl),
     ...(x.tps ? x.tps.map(n) : [n(x.tp), "0", "0"]), x.tpHit || 0, n(x.sl), Math.round(x.time || 0), x.expire ?? LIMIT.expire, Math.round(x.filled || 0), n(x.zone?.[0]), n(x.zone?.[1]), n(x.life ?? AUTO[x.kind]?.life), x.wait ? 0 : 1, x.setup || "", n(x.level ?? (x.setup === "SNR" && x.zone ? (x.zone[0] + x.zone[1]) / 2 : 0)), Math.round(x.bt || 0), Math.round(x.lvFrom || 0)].join("|"));
+  if (feed && q.get("f") === "1") { // is a message with a running gold signal on someone's screen? Then the EA may send its price every few seconds
+    const run = rows.filter((x) => x.sym === "XAUUSD" && x.status === "running").map((x) => x.id);
+    const { data: lv } = run.length ? await db.from("tg_live").select("signal_id").in("signal_id", run).limit(1) : { data: [] };
+    lines.push("F|" + (lv?.length ? fastSec() : 0));
+  }
   // the zone map (S&D zones and SNR levels) for the EA to draw: Z|tf|dir|bottom|top|start ms|touched, L|tf|price|touches|start ms
   // Admin only for now. Only the kind the admin last tapped (Scalping / Intraday / Swing, default Scalping), and only the 2 nearest
   // zones and the 2 nearest SNR lines on each side of price, so the chart stays clean.
@@ -4408,7 +4439,8 @@ async function onMessage(msg) {
 /* ---------- entry point ---------- */
 Deno.serve(async (req) => {
   if (req.method === "GET") {
-    const q = new URL(req.url).searchParams, ea = q.get("ea");
+    const q = new URL(req.url).searchParams, ea = q.get("ea"), px = q.get("px");
+    if (px !== null) return eaPrice(px, q).catch((e) => { console.error("ea price failed", e); return new Response("ERR|server", { status: 500 }); });
     if (ea !== null) return eaFeed(ea, q).catch((e) => { console.error("ea feed failed", e); return new Response("ERR|server", { status: 500 }); });
   }
   if (req.method === "POST") {

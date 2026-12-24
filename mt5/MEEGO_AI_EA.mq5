@@ -4,7 +4,7 @@
 //|  Get your key by sending /ea to the bot.                          |
 //+------------------------------------------------------------------+
 #property copyright "MEEGO AI"
-#property version   "1.39"
+#property version   "1.40"
 #property description "Copies MEEGO AI gold signals into MT5: draws the zone, enters while price is in it, TP1/TP2/TP3,"
 #property description "instant entries only (no limit orders). After TP1 the SL follows the bot: HOLD = entry, PROTECT = +10 pips, TP2 = TP1."
 #property description "Tools > Options > Expert Advisors > Allow WebRequest for the MEEGO URL first."
@@ -69,10 +69,15 @@ struct MapZ { int tf, dir; double lo, hi; long t; };
 struct MapL { int tf, n; double v; long t; };
 MapZ     g_mz[];
 MapL     g_ml[];
+bool     g_ok    = false;   // the last check worked: the header may be redrawn every second
 bool     g_admin = false;   // the bot says this key is the admin's
 string   g_data  = "";      // last answer to the prices sent
 datetime g_fetched = 0;   // last time the feed was read (local clock)
 ulong    g_work    = 0;
+int      g_fast    = 0;     // the bot wants the price every N seconds (a gold signal is running), 0 = only with the normal check
+ulong    g_polled  = 0;     // last normal check
+ulong    g_px      = 0;     // last fast price
+double   g_pxBid   = 0;     // the price sent last
 #define  PIP 0.1
 
 //+------------------------------------------------------------------+
@@ -115,7 +120,7 @@ int OnInit()
    trade.SetTypeFillingBySymbol(g_sym);
    ObjectsDeleteAll(0, "MEEGO_ZT_");   // zone lines of older versions
    ObjectsDeleteAll(0, "MEEGO_ZB_");
-   EventSetTimer(MathMax(10, InpPollSec));
+   EventSetTimer(1);
    OnTimer();
    return(INIT_SUCCEEDED);
   }
@@ -245,16 +250,22 @@ string SetupName(Sig &s)
 // Header line (1.37, admin: "bagitau sekali EA tengah entry setup apa"): every signal this EA has trades or limit orders for
 string TradingText()
   {
-   string r = "";
+   string r = "", w = "";
+   int shown = 0;
    for(int i = 0; i < ArraySize(g_sigs); i++)
      {
       int p = CountOf(g_sigs[i].id8, true), o = CountOf(g_sigs[i].id8, false);
-      if(p + o == 0) continue;
-      r += "\nIN TRADE: " + (g_sigs[i].dir > 0 ? "BUY " : "SELL ") + SetupName(g_sigs[i]) + " @ " + DoubleToString(g_sigs[i].entry, 2) + " | SL " + DoubleToString(g_sigs[i].slNow > 0 ? g_sigs[i].slNow : g_sigs[i].sl, 2)
+      if(p + o == 0)
+        {
+         string now = PipsText(g_sigs[i]);
+         if(now != "" && shown++ < 3) w += "\nSIGNAL (not in trade): " + (g_sigs[i].dir > 0 ? "BUY " : "SELL ") + SetupName(g_sigs[i]) + " @ " + DoubleToString(g_sigs[i].entry, 2) + now;
+         continue;
+        }
+      r += "\nIN TRADE: " + (g_sigs[i].dir > 0 ? "BUY " : "SELL ") + SetupName(g_sigs[i]) + " @ " + DoubleToString(g_sigs[i].entry, 2) + PipsText(g_sigs[i]) + " | SL " + DoubleToString(g_sigs[i].slNow > 0 ? g_sigs[i].slNow : g_sigs[i].sl, 2)
          + " | TP " + DoubleToString(g_sigs[i].tp1, 2) + " / " + DoubleToString(g_sigs[i].tp2, 2) + " / " + DoubleToString(g_sigs[i].tp3, 2)
          + (g_sigs[i].tpHit > 0 ? " | TP" + IntegerToString(g_sigs[i].tpHit) + " hit" : "") + " | " + (p > 0 ? IntegerToString(p) + " open" : "") + (p > 0 && o > 0 ? ", " : "") + (o > 0 ? IntegerToString(o) + " waiting at limit" : "");
      }
-   return(r == "" ? "\nIN TRADE: none" : r);
+   return((r == "" ? "\nIN TRADE: none" : r) + w);
   }
 
 // Lot for a stop distance (price units) so that a full SL loses InpRiskPct of the balance
@@ -1005,13 +1016,51 @@ void SendData()
      }
   }
 //+------------------------------------------------------------------+
+// 1.40: every second. The full check every InpPollSec seconds; in between only the price, when the bot asks for it
 void OnTimer()
   {
+   ulong now = GetTickCount64();
+   if(g_polled == 0 || now - g_polled >= (ulong)MathMax(10, InpPollSec) * 1000) { g_polled = now; Poll(); return; }
+   if(g_fast > 0 && now - g_px >= (ulong)g_fast * 1000) SendPrice();
+   if(g_ok) Header();
+  }
+// Only this broker's price, for the running pips in Telegram. Never touches a trade.
+void SendPrice()
+  {
+   string q = PriceQuery();
+   double bid = SymbolInfoDouble(g_sym, SYMBOL_BID);
+   if(q == "" || !TerminalInfoInteger(TERMINAL_CONNECTED) || MathAbs(bid - g_pxBid) < 0.05) return;   // the price hasn't moved: nothing to send
+   char   data[], res[];
+   string hdrs;
+   g_px = GetTickCount64();
+   int    code = WebRequest("GET", InpUrl + "?px=" + InpKey + q, "", 3000, data, res, hdrs);
+   string ans = code == 200 ? CharArrayToString(res, 0, WHOLE_ARRAY, CP_UTF8) : "";
+   if(StringFind(ans, "F|") != 0) { g_fast = 0; return; }   // no luck: the next normal check starts it again
+   g_fast = FastSec(ans);
+   g_pxBid = bid;
+  }
+int FastSec(string line)
+  {
+   int n = (int)StringToInteger(StringSubstr(line, 2));
+   return(n <= 0 ? 0 : MathMax(3, MathMin(60, n)));
+  }
+// Pips of a signal now, counted like the bot: from its entry to the middle of bid and ask
+string PipsText(Sig &s)
+  {
+   double b = SymbolInfoDouble(g_sym, SYMBOL_BID), a = SymbolInfoDouble(g_sym, SYMBOL_ASK);
+   if(b <= 0 || a <= 0 || s.pending == 1 || s.status != "running") return("");
+   int p = (int)MathRound(((a + b) / 2 - s.entry) * s.dir / PIP);
+   return(" | " + (p >= 0 ? "+" : "") + IntegerToString(p) + " pips");
+  }
+void Poll()
+  {
    if(InpKey == "") { Comment("MEEGO AI EA: paste your EA key in the Inputs (send /ea in the bot)."); return; }
-   string url = InpUrl + "?ea=" + InpKey + PriceQuery();
+   string url = InpUrl + "?ea=" + InpKey + PriceQuery() + "&f=1";
    char   data[], res[];
    string hdrs;
    ResetLastError();
+   g_ok = false;
+   g_fast = 0;
    int code = WebRequest("GET", url, "", 10000, data, res, hdrs);
    if(code == -1)
      {
@@ -1039,6 +1088,7 @@ void OnTimer()
      {
       string line = lines[i];
       StringTrimRight(line);
+      if(StringFind(line, "F|") == 0) { g_fast = FastSec(line); g_px = GetTickCount64(); continue; }
       if(StringFind(line, "Z|") == 0 || StringFind(line, "L|") == 0)
         {
          string f[];
@@ -1074,7 +1124,12 @@ void OnTimer()
    for(int i = 0; i < ArraySize(g_sigs); i++)
       if(g_sigs[i].status == "running" && !GlobalVariableCheck(GvDone(g_sigs[i].id8))) { waiting++; if(g_sigs[i].ready == 0) sopWait++; }
    g_status = "connected - " + IntegerToString(ArraySize(g_sigs)) + " signals in feed - " + IntegerToString(waiting) + " waiting for entry" + (sopWait > 0 ? " (" + IntegerToString(sopWait) + " PR SOP: dashboard not ready)" : "") + " - " + IntegerToString(OpenSignalCount()) + " open - checked " + TimeToString(TimeLocal(), TIME_MINUTES | TIME_SECONDS);
+   g_ok = true;
+   Header();
+  }
+void Header()
+  {
    string lotTxt = InpFixedLot > 0 ? IntegerToString(InpLayers) + " x " + DoubleToString(InpFixedLot, 2) + " lot" : "risk " + DoubleToString(InpRiskPct, 2) + "%";
-   Comment("MEEGO AI EA 1.39 (" + g_sym + ", " + lotTxt + (TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED) ? "" : ", ALGO TRADING IS OFF") + "): " + g_status + TradingText() + (g_admin && InpSendData ? "\nPrices to the bot: " + g_data : ""));
+   Comment("MEEGO AI EA 1.40 (" + g_sym + ", " + lotTxt + (TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED) ? "" : ", ALGO TRADING IS OFF") + "): " + g_status + TradingText() + (g_admin && InpSendData ? "\nPrices to the bot: " + g_data + (g_fast > 0 ? " - live every " + IntegerToString(g_fast) + " s" : "") : ""));
   }
 //+------------------------------------------------------------------+
