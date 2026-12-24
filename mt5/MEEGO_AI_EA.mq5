@@ -4,7 +4,7 @@
 //|  Get your key by sending /ea to the bot.                          |
 //+------------------------------------------------------------------+
 #property copyright "MEEGO AI"
-#property version   "1.36"
+#property version   "1.37"
 #property description "Copies MEEGO AI gold signals into MT5: draws the zone, enters while price is in it, TP1/TP2/TP3,"
 #property description "locks profit (+50 pips: SL +20, +100 pips: closes half, SL +50), removes a zone once it is no longer valid."
 #property description "Tools > Options > Expert Advisors > Allow WebRequest for the MEEGO URL first."
@@ -223,6 +223,37 @@ bool HasAny(string id8)
       if(t != 0 && OrderGetInteger(ORDER_MAGIC) == InpMagic && IdOf(OrderGetString(ORDER_COMMENT)) == id8) return(true);
      }
    return(false);
+  }
+
+// Open positions (pos = true) or pending orders (pos = false) of one signal here
+int CountOf(string id8, bool pos)
+  {
+   int c = 0;
+   if(pos) { for(int i = PositionsTotal() - 1; i >= 0; i--) { ulong t = PositionGetTicket(i); if(t != 0 && PositionGetInteger(POSITION_MAGIC) == InpMagic && IdOf(PositionGetString(POSITION_COMMENT)) == id8) c++; } }
+   else    { for(int i = OrdersTotal() - 1; i >= 0; i--)    { ulong t = OrderGetTicket(i);    if(t != 0 && OrderGetInteger(ORDER_MAGIC) == InpMagic && IdOf(OrderGetString(ORDER_COMMENT)) == id8) c++; } }
+   return(c);
+  }
+// The setup's name as the bot writes it
+string SetupName(Sig &s)
+  {
+   string n = s.setup == "SNR" ? "SNR Breakout" : s.setup == "REJ" ? "SNR Rejection" : s.setup == "QM" ? "QM Reversal" : s.setup == "CONT" ? "Continuation"
+            : s.setup == "PAT" ? "Chart Pattern" : s.setup == "BRK8" ? "8 AM Break" : s.setup == "KING" ? "Zone King" : s.news == "pre" ? "News" : s.news == "recovery" ? "Recovery"
+            : s.kind == "SOP" ? "PR SOP" : HasZone(s) ? "S&D" : "";
+   return((n != "" ? n + " " : "") + s.kind);
+  }
+// Header line (1.37, admin: "bagitau sekali EA tengah entry setup apa"): every signal this EA has trades or limit orders for
+string TradingText()
+  {
+   string r = "";
+   for(int i = 0; i < ArraySize(g_sigs); i++)
+     {
+      int p = CountOf(g_sigs[i].id8, true), o = CountOf(g_sigs[i].id8, false);
+      if(p + o == 0) continue;
+      r += "\nIN TRADE: " + (g_sigs[i].dir > 0 ? "BUY " : "SELL ") + SetupName(g_sigs[i]) + " @ " + DoubleToString(g_sigs[i].entry, 2) + " | SL " + DoubleToString(g_sigs[i].slNow > 0 ? g_sigs[i].slNow : g_sigs[i].sl, 2)
+         + " | TP " + DoubleToString(g_sigs[i].tp1, 2) + " / " + DoubleToString(g_sigs[i].tp2, 2) + " / " + DoubleToString(g_sigs[i].tp3, 2)
+         + (g_sigs[i].tpHit > 0 ? " | TP" + IntegerToString(g_sigs[i].tpHit) + " hit" : "") + " | " + (p > 0 ? IntegerToString(p) + " open" : "") + (p > 0 && o > 0 ? ", " : "") + (o > 0 ? IntegerToString(o) + " waiting at limit" : "");
+     }
+   return(r == "" ? "\nIN TRADE: none" : r);
   }
 
 // Lot for a stop distance (price units) so that a full SL loses InpRiskPct of the balance
@@ -612,12 +643,20 @@ void PlanLine(string name, datetime t1, datetime t2, double price, color c, int 
    ObjectSetString(0, lb, OBJPROP_TEXT, text);
    ObjectMove(0, lb, 0, t2, price);
   }
-// The newest signal the bot sent that is still running here (or whose trade is still open), -1 = none
+// Which signal to draw (1.37, admin: "kalau setup dah kena TP atau SL baru tukar, atau bila EA dah entry setup lain baru tukar"):
+// the newest signal this EA has trades / orders for, so the drawing stays until that trade ends (TP or SL) or the EA enters a newer setup;
+// with no trade here, the newest running signal. -1 = none
 int NewestSig()
   {
-   int best = -1;
+   int  best = -1;
+   bool open = false;
    for(int i = 0; i < ArraySize(g_sigs); i++)
-      if(Wanted(g_sigs[i]) && (g_sigs[i].status == "running" || HasAny(g_sigs[i].id8)) && (best < 0 || g_sigs[i].time > g_sigs[best].time)) best = i;
+     {
+      if(!Wanted(g_sigs[i])) continue;
+      bool h = HasAny(g_sigs[i].id8);
+      if(!h && g_sigs[i].status != "running") continue;
+      if(best < 0 || (h && !open) || (h == open && g_sigs[i].time > g_sigs[best].time)) { best = i; open = h; }
+     }
    return(best);
   }
 void DrawPlans()
@@ -630,7 +669,7 @@ void DrawPlans()
          long     off = (long)MathRound(((double)TimeTradeServer() - (double)TimeGMT()) / 1800.0) * 1800;   // server clock - UTC
          datetime t1 = (datetime)(s.time / 1000 + off), t2 = (datetime)MathMax((double)(t1 + 30 * PeriodSeconds()), (double)(TimeCurrent() + 12 * PeriodSeconds()));
          double   far = s.tp3 > 0 ? s.tp3 : s.tp2 > 0 ? s.tp2 : s.tp1;
-         string   p = "MEEGO_P_" + s.id8 + "_", w = s.dir > 0 ? "BUY" : "SELL", nm = (s.setup != "" ? s.setup + " " : "") + s.kind;
+         string   p = "MEEGO_P_" + s.id8 + "_", w = s.dir > 0 ? "BUY" : "SELL", nm = SetupName(s);
          PlanRect(p + "R", t1, t2, s.entry, s.sl, clrTomato, 0.28);
          PlanRect(p + "G", t1, t2, s.entry, far, clrMediumSeaGreen, 0.22);
          PlanLine(p + "E", t1, t2, s.entry, clrWhite, 2, STYLE_SOLID, w + (s.order == "limit" ? " LIMIT " : " ENTRY ") + DoubleToString(s.entry, 2) + "  (" + nm + ")");
@@ -967,6 +1006,6 @@ void OnTimer()
       if(g_sigs[i].status == "running" && !GlobalVariableCheck(GvDone(g_sigs[i].id8))) { waiting++; if(g_sigs[i].ready == 0) sopWait++; }
    g_status = "connected - " + IntegerToString(ArraySize(g_sigs)) + " signals in feed - " + IntegerToString(waiting) + " waiting for entry" + (sopWait > 0 ? " (" + IntegerToString(sopWait) + " PR SOP: dashboard not ready)" : "") + " - " + IntegerToString(OpenSignalCount()) + " open - checked " + TimeToString(TimeLocal(), TIME_MINUTES | TIME_SECONDS);
    string lotTxt = InpFixedLot > 0 ? IntegerToString(InpLayers) + " x " + DoubleToString(InpFixedLot, 2) + " lot" : "risk " + DoubleToString(InpRiskPct, 2) + "%";
-   Comment("MEEGO AI EA 1.36 (" + g_sym + ", " + lotTxt + (TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED) ? "" : ", ALGO TRADING IS OFF") + "): " + g_status + (g_admin && InpSendData ? "\nPrices to the bot: " + g_data : ""));
+   Comment("MEEGO AI EA 1.37 (" + g_sym + ", " + lotTxt + (TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED) ? "" : ", ALGO TRADING IS OFF") + "): " + g_status + TradingText() + (g_admin && InpSendData ? "\nPrices to the bot: " + g_data : ""));
   }
 //+------------------------------------------------------------------+
