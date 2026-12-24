@@ -25,7 +25,7 @@ async function tg(method, body) {
   return await r.json().catch(() => ({ ok: false }));
 }
 const MENU = { keyboard: [[{ text: "⚡ Scalping" }, { text: "📈 Intraday" }, { text: "⭐ Swing" }], [{ text: "🧭 Direction" }, { text: "🖼 Chart Scanner" }], [{ text: "📊 History" }, { text: "📰 News" }], [{ text: "👤 My plan" }, { text: "🤖 MT5 EA" }, { text: "❓ Help" }], [{ text: "💬 Ask MEEGO AI" }]], resize_keyboard: true };
-const ADMIN_MENU = { keyboard: [[{ text: "➕ Add customer" }, { text: "👥 Customers" }], [{ text: "⚡ Scalping" }, { text: "📈 Intraday" }, { text: "⭐ Swing" }], [{ text: "🧭 Direction" }, { text: "🖼 Chart Scanner" }], [{ text: "📊 History" }, { text: "📰 News" }], [{ text: "🧠 Strategy" }, { text: "🤖 MT5 EA" }, { text: "❓ Help" }], [{ text: "💬 Ask MEEGO AI" }]], resize_keyboard: true };
+const ADMIN_MENU = { keyboard: [[{ text: "➕ Add customer" }, { text: "👥 Customers" }, { text: "⚙️ Settings" }], [{ text: "⚡ Scalping" }, { text: "📈 Intraday" }, { text: "⭐ Swing" }], [{ text: "🧭 Direction" }, { text: "🖼 Chart Scanner" }], [{ text: "📊 History" }, { text: "📰 News" }], [{ text: "🧠 Strategy" }, { text: "🤖 MT5 EA" }, { text: "❓ Help" }], [{ text: "💬 Ask MEEGO AI" }]], resize_keyboard: true };
 const KIND = {
   Scalping: { title: "⚡ DAILY SIGNAL SCALPING", fresh: "📢 NEW SCALPING SIGNAL", label: "Scalping", none: "No scalping setup running right now. You'll get a message here as soon as one is posted." },
   Intraday: { title: "📈 DAILY SIGNAL INTRADAY", fresh: "📢 NEW DAILY SIGNAL INTRADAY", label: "Daily Intraday", none: "No intraday setup running right now. You'll get a message here as soon as one is posted." },
@@ -2182,6 +2182,7 @@ async function showPlans(chatId, intro) {
     "",
     ...TIERS.map((t) => `${t === "Ultimate" ? "⭐" : "•"} <b>${t}</b> · RM${pr[t].rm} for ${pr[t].days} days`),
     "",
+    "✅ <b>Every plan has the same access.</b> Only the number of days is different.",
     `You get: ${off("Scalping") ? "" : "⚡ Scalping, "}${off("Intraday") ? "" : "📈 Intraday, "}${off("Swing") ? "" : "⭐ Swing, "}📰 News signals, 🧭 Direction, 🖼 Chart Scanner, 📊 History.`,
     ...(TRIAL.length ? [`🧪 Auto ${trialText} signals are being re-tested, so they're not included right now.`] : []),
     "",
@@ -2225,7 +2226,7 @@ async function startPayment(chatId, tier, a) {
   if (!TIERS.includes(tier)) return;
   const bank = await bankInfo();
   if (!bank) {
-    for (const ad of await adminIds()) await send(ad, "⚠️ A customer tried to pay but the bank details aren't set. Send:\n<code>/setbank Bank name | Account holder name | Account number</code>\nand your QR with <code>/setqr</code>");
+    for (const ad of await adminIds()) await send(ad, "⚠️ A customer tried to pay but the bank details aren't set. Add them here:", { reply_markup: { inline_keyboard: [[{ text: "➕ Add account", callback_data: "set|badd" }, { text: "➕ Add QR", callback_data: "set|qrnew" }]] } });
     return send(chatId, "Online payment isn't ready yet. Please contact the admin.");
   }
   const pr = (await prices())[tier];
@@ -2252,7 +2253,7 @@ async function saveQr(chatId, a, msg) {
   await clearState(chatId);
   await db.from("app_settings").upsert({ key: "pay_qr", value: msg.photo[msg.photo.length - 1].file_id });
   const bank = await bankInfo();
-  if (!bank) return send(chatId, "✅ QR saved. One more step, your account (customers can't pay without it):\n<code>/setbank Bank name | Account holder name | Account number</code>");
+  if (!bank) return send(chatId, "✅ QR saved. One more step: your bank account. Customers can't pay without it.", { reply_markup: { inline_keyboard: [[{ text: "➕ Add account", callback_data: "set|badd" }]] } });
   await send(chatId, "✅ QR saved. This is what customers will see:");
   return sendPayInfo(chatId, a, "Pro", bank, null);
 }
@@ -2647,6 +2648,14 @@ async function onCallback(q) {
   if (kind === "buy") return startPayment(chatId, x, a);
   if (kind === "pc") return cancelPayment(chatId, msgId, x);
   if (!a.admin) return;
+  if (kind === "set" && x === "annsend") {
+    const st = await getState(chatId);
+    if (!st?.step?.startsWith("set|annok|")) return send(chatId, "That announcement was already sent or cancelled.");
+    await clearState(chatId); // first, so a second tap can't send it twice
+    await tg("editMessageReplyMarkup", { chat_id: chatId, message_id: msgId, reply_markup: { inline_keyboard: [] } });
+    return cmdAdmin(chatId, a, "/announce " + st.step.slice("set|annok|".length));
+  }
+  if (kind === "set") return setTap(chatId, a, msgId, x, y);
   if (kind === "pa" || kind === "pr") return decidePayment(chatId, msgId, x, kind === "pa");
   const edit = (text, markup) => tg("editMessageText", { chat_id: chatId, message_id: msgId, text, parse_mode: "HTML", reply_markup: markup ?? { inline_keyboard: [] } });
   if (kind === "t") return edit(`Customer: <b>${esc(showRef(x))}</b>\nPlan: <b>${esc(y)}</b>\n\nHow long?`, dayButtons(x, y));
@@ -2715,6 +2724,8 @@ async function cmdAdmin(chatId, a, text) {
   }
   if (cmd === "/admin") {
     return send(chatId, [
+      "Tap <b>⚙️ Settings</b> to change prices, bank account, QR, chatbot and more with buttons.",
+      "",
       "<b>Customers</b> (no typing needed)",
       "Tap <b>➕ Add customer</b> → send their @username → tap the plan → tap how many days. Done.",
       "Tap <b>👥 Customers</b> to renew, change or end someone's plan.",
@@ -2735,7 +2746,7 @@ async function cmdAdmin(chatId, a, text) {
       "<code>/setbank Bank | Account holder name | Account number</code> where customers transfer (replaces all)",
       "<code>/addbank Bank | Account holder name | Account number</code> add another account",
       "<code>/setqr</code> then send your DuitNow QR photo: shown after a customer chooses a plan",
-      "<code>/setprice Pro 35 30</code> change a plan's price (RM) and days",
+      "<code>/setprice Pro 35 14</code> change a plan's price (RM) and days",
       "<code>/payments</code> latest payments. New receipts come to you with ✅ Approve / ❌ Reject.",
       "",
       "<b>Messages</b>",
@@ -3587,6 +3598,140 @@ async function cmdChat(chatId, a, text) {
   await save(n + 1, [...past, { role: "user", content: text }, { role: "assistant", content: out }].slice(-CHAT.keep));
 }
 
+/* ---------- ⚙️ Settings: every admin setting with buttons, nothing to remember (admin, 24 Dec 2026) ---------- */
+// Buttons send "set|<what>|<value>". When the bot waits for typed text, the step is kept in tg_state as "set|<what>|<value>".
+const SWITCHES = {
+  chatbot: { name: "💬 Chatbot", key: "chatbot", on: (c) => c.chatbot !== "off" },
+  autoscan: { name: "🤖 Auto setups", key: "auto_scan", on: (c) => c.auto_scan !== "off" },
+  pattern: { name: "📐 Chart patterns", key: "patterns", on: (c) => c.patterns !== "off" },
+  data: { name: "📡 Broker data", key: "", on: (c) => c.data_source === "broker" },
+};
+const SET_BACK = [{ text: "⬅️ Settings", callback_data: "set|home" }];
+const SET_CANCEL = { reply_markup: { inline_keyboard: [[{ text: "✖ Cancel", callback_data: "set|cancel" }]] } };
+// show a page: change the message that was tapped, or send a new one
+async function setPage(chatId, msgId, text, rows) {
+  const extra = { reply_markup: { inline_keyboard: rows } };
+  if (msgId) {
+    const r = await tg("editMessageText", { chat_id: chatId, message_id: msgId, text, parse_mode: "HTML", ...extra });
+    if (r.ok || /not modified/i.test(r.description || "")) return r;
+  }
+  return send(chatId, text, extra);
+}
+async function setHome(chatId, msgId) {
+  const cfg = await settings(), pr = await prices(), bank = await bankInfo();
+  const sw = Object.entries(SWITCHES).map(([k, v]) => ({ text: `${v.name}: ${v.on(cfg) ? "✅ ON" : "⛔ OFF"}`, callback_data: `set|sw|${k}` }));
+  return setPage(chatId, msgId, [
+    "⚙️ <b>SETTINGS</b>",
+    "",
+    `💰 ${TIERS.map((t) => `${t} RM${pr[t].rm} / ${pr[t].days} days`).join(" · ")}`,
+    `🏦 ${bank ? `${bank.length} account${bank.length > 1 ? "s" : ""} saved` : "⚠️ No account yet, customers can't pay"}`,
+    `📲 ${cfg.pay_qr ? "QR saved" : "No QR yet"}`,
+    "",
+    "Tap what you want to change:",
+  ].join("\n"), [
+    [{ text: "💰 Prices & days", callback_data: "set|prices" }, { text: "🏦 Bank account", callback_data: "set|bank" }],
+    [{ text: "📲 QR", callback_data: "set|qr" }, { text: "👀 Customer view", callback_data: "set|view" }],
+    sw.slice(0, 2), sw.slice(2),
+    [{ text: "🧾 Payments", callback_data: "set|payments" }, { text: "📊 Members", callback_data: "set|members" }],
+    [{ text: "📣 Announcement", callback_data: "set|ann" }],
+  ]);
+}
+async function setBankPage(chatId, msgId) {
+  const bank = (await bankInfo()) ?? [];
+  return setPage(chatId, msgId, ["🏦 <b>BANK ACCOUNT</b>", "", ...(bank.length ? bank.map((b, i) => `${i + 1}. <b>${esc(b.bank)}</b>\n👤 ${esc(b.name)}\n🔢 <code>${esc(b.acc)}</code>\n`) : ["No account yet. Customers can't pay until you add one."])].join("\n"), [
+    [{ text: "➕ Add account", callback_data: "set|badd" }],
+    ...bank.map((b) => [{ text: `🗑 Remove ${b.bank.slice(0, 20)} …${digitsOf(b.acc).slice(-4)}`, callback_data: `set|bdel|${digitsOf(b.acc).slice(0, 30)}` }]),
+    SET_BACK,
+  ]);
+}
+async function setTap(chatId, a, msgId, what, val) {
+  await clearState(chatId); // a new tap ends whatever the bot was waiting for ("ann send" reads its text before this, see onCallback)
+  if (what === "home") return setHome(chatId, msgId);
+  if (what === "cancel") return setPage(chatId, msgId, "Cancelled. Nothing was changed.", [SET_BACK]);
+  if (what === "prices") {
+    const pr = await prices();
+    return setPage(chatId, msgId, `💰 <b>PRICES & DAYS</b>\n\n${TIERS.map((t) => `• <b>${t}</b> · RM${pr[t].rm} for ${pr[t].days} days`).join("\n")}\n\nWhich plan do you want to change?`.replace("& DAYS", "&amp; DAYS"), [TIERS.map((t) => ({ text: t, callback_data: `set|price|${t}` })), SET_BACK]);
+  }
+  if (what === "price" && TIERS.includes(val)) {
+    const p = (await prices())[val];
+    await setState(chatId, `set|price|${val}`);
+    return send(chatId, `💰 <b>${val}</b> is now RM${p.rm} for ${p.days} days.\n\nSend the new <b>price and days</b>, for example:\n<code>${p.rm} ${p.days}</code>\n\nOnly the price? Send just the price.`, SET_CANCEL);
+  }
+  if (what === "bank") return setBankPage(chatId, msgId);
+  if (what === "badd") {
+    await setState(chatId, "set|bank|");
+    return send(chatId, "🏦 Step 1 of 3\nSend the <b>bank name</b>, for example <code>Maybank</code>.", SET_CANCEL);
+  }
+  if (what === "bdel") {
+    const b = ((await bankInfo()) ?? []).find((x) => digitsOf(x.acc).slice(0, 30) === val);
+    if (!b) return setBankPage(chatId, msgId);
+    return setPage(chatId, msgId, `Remove this account?\n\n🏦 <b>${esc(b.bank)}</b>\n👤 ${esc(b.name)}\n🔢 <code>${esc(b.acc)}</code>`, [[{ text: "Yes, remove", callback_data: `set|bdok|${val}` }, { text: "No", callback_data: "set|bank" }]]);
+  }
+  if (what === "bdok") {
+    const left = ((await bankInfo()) ?? []).filter((x) => digitsOf(x.acc).slice(0, 30) !== val);
+    await db.from("app_settings").upsert({ key: "pay_bank", value: JSON.stringify(left) });
+    return setBankPage(chatId, msgId);
+  }
+  if (what === "qr") {
+    const qr = (await settings()).pay_qr;
+    const rows = [[{ text: qr ? "🔄 Change QR" : "➕ Add QR", callback_data: "set|qrnew" }, ...(qr ? [{ text: "🗑 Remove QR", callback_data: "set|qrdel" }] : [])], SET_BACK];
+    if (qr) {
+      const r = await tg("sendPhoto", { chat_id: chatId, photo: qr, caption: "📲 Your QR now", reply_markup: { inline_keyboard: rows } });
+      if (r.ok) return r;
+    }
+    return setPage(chatId, msgId, qr ? "📲 A QR is saved, but Telegram couldn't show it. Please send it again." : "📲 <b>QR</b>\n\nNo QR yet. Customers see the account number only.", rows);
+  }
+  if (what === "qrnew") {
+    await setState(chatId, "setqr");
+    return send(chatId, "📲 Send your <b>DuitNow QR</b> here as a <b>photo</b> (not as a file).", SET_CANCEL);
+  }
+  if (what === "qrdel") {
+    await db.from("app_settings").delete().eq("key", "pay_qr");
+    return send(chatId, "🗑 QR removed. Customers see the account number only.", { reply_markup: { inline_keyboard: [SET_BACK] } });
+  }
+  if (what === "view") {
+    const bank = await bankInfo();
+    await showPlans(chatId, "👀 <b>What customers see</b>\n\n💳 <b>MEEGO AI plans</b>");
+    return bank ? sendPayInfo(chatId, a, "Pro", bank, null) : send(chatId, "⚠️ After they choose a plan they see \"Online payment isn't ready yet\", because there is no bank account.", { reply_markup: { inline_keyboard: [[{ text: "➕ Add account", callback_data: "set|badd" }], SET_BACK] } });
+  }
+  if (what === "sw" && SWITCHES[val]) {
+    const sw = SWITCHES[val], now = sw.on(await settings());
+    if (val === "data") await cmdData(chatId, now ? "off" : "on"); // checks the broker prices first and says why when it can't switch
+    else await db.from("app_settings").upsert({ key: sw.key, value: now ? "off" : "on" });
+    return setHome(chatId, val === "data" ? null : msgId);
+  }
+  if (what === "payments" || what === "members") return cmdAdmin(chatId, a, "/" + what);
+  if (what === "ann") {
+    await setState(chatId, "set|ann|");
+    return send(chatId, "📣 Send the message for <b>all active members</b>. You'll see it first before it goes out.", SET_CANCEL);
+  }
+}
+// The admin typed something the Settings menu asked for
+async function setTyped(chatId, a, step, text) {
+  const [, what] = step.split("|"), val = step.split("|").slice(2).join("|");
+  if (what === "price") {
+    const n = (text.replace(/,/g, ".").match(/\d+(\.\d+)?/g) || []).map(Number), days = n[1] ?? (await prices())[val].days;
+    if (!n.length || n.length > 2 || !(n[0] > 0) || !(days > 0) || !Number.isInteger(days)) return send(chatId, "Please send the price and days as numbers, for example <code>35 14</code>.", SET_CANCEL);
+    await clearState(chatId);
+    await cmdAdmin(chatId, a, `/setprice ${val} ${n[0]} ${days}`);
+    return setHome(chatId, null);
+  }
+  if (what === "bank") {
+    let b = {}; try { b = JSON.parse(val || "{}"); } catch (_) { b = {}; }
+    const v = text.replace(/[|\n]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+    if (!b.bank) { await setState(chatId, "set|bank|" + JSON.stringify({ bank: v })); return send(chatId, "👤 Step 2 of 3\nSend the <b>account holder's full name</b>, exactly as the bank shows it. MEEGO AI compares it with the receipts.", SET_CANCEL); }
+    if (!b.name) { await setState(chatId, "set|bank|" + JSON.stringify({ ...b, name: v })); return send(chatId, "🔢 Step 3 of 3\nSend the <b>account number</b>.", SET_CANCEL); }
+    if (!/^[\d -]+$/.test(v) || digitsOf(v).length < 6) return send(chatId, "That doesn't look like an account number. Send the numbers only.", SET_CANCEL);
+    await clearState(chatId);
+    await cmdAdmin(chatId, a, `/addbank ${b.bank} | ${b.name} | ${v}`);
+    return setBankPage(chatId, null);
+  }
+  if (what === "ann") {
+    await setState(chatId, "set|annok|" + text);
+    return send(chatId, `This is what members will get:\n\n📣 <b>Announcement</b>\n\n${esc(text)}`, { reply_markup: { inline_keyboard: [[{ text: "✅ Send to all members", callback_data: "set|annsend" }], [{ text: "✖ Cancel", callback_data: "set|cancel" }]] } });
+  }
+}
+
 /* ---------- incoming messages ---------- */
 async function onMessage(msg) {
   const chatId = msg.chat?.id;
@@ -3616,6 +3761,9 @@ async function onMessage(msg) {
   // Admin: button flows (no typing commands)
   if (a.admin) {
     const st = await getState(chatId);
+    const button = ADMIN_MENU.keyboard.flat().some((k) => k.text === text) || text.startsWith("/");
+    if (/^set\|(price|bank|ann)\|/.test(st?.step || "") && text && !button && Date.now() - new Date(st.updated_at).getTime() < 30 * 60000) return setTyped(chatId, a, st.step, text);
+    if (/^\/settings?\b/.test(t) || (!ask && /^\W*settings?$/.test(t))) { await clearState(chatId); return setHome(chatId, null); }
     if (msg.photo?.length && (/^\/setqr\b/i.test(String(msg.caption || "").trim()) || (st?.step === "setqr" && Date.now() - new Date(st.updated_at).getTime() < 30 * 60000))) return saveQr(chatId, a, msg);
     if (/^\/setqr\b/.test(t)) {
       if (/\boff\b/.test(t)) { await clearState(chatId); await db.from("app_settings").delete().eq("key", "pay_qr"); return send(chatId, "QR removed. Customers see the account number only."); }
