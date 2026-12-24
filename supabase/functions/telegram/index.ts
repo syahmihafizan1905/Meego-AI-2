@@ -2186,30 +2186,76 @@ async function showPlans(chatId, intro) {
     ...(off("Swing") ? [] : ["⭐ <b>Priority Swing</b> signals are for <b>Ultimate</b> only."]),
     ...(TRIAL.length ? [`🧪 Auto ${trialText} signals are being re-tested, so they're not included right now.`] : []),
     "",
-    "Tap a plan to pay by bank transfer:",
+    "👇 Choose a plan. You'll get the QR and account number next:",
   ];
   return send(chatId, lines.join("\n"), { reply_markup: { inline_keyboard: [TIERS.map((t) => ({ text: `${t} · RM${pr[t].rm}`, callback_data: `buy|${t}` }))] } });
 }
-async function startPayment(chatId, tier) {
+// The payment message: the admin's DuitNow QR (/setqr) with the accounts and the steps under it (admin, 24 Dec 2026: "lepas tekan renew customer pilih plan, pastu baru send QR dan no account")
+async function sendPayInfo(chatId, a, tier, bank, payId) {
+  const pr = (await prices())[tier], qr = (await settings()).pay_qr || "", renew = a.rawTier === tier && !a.admin;
+  const base = renew && a.tier && a.end ? a.end : today();
+  const text = [
+    renew ? `💳 <b>RENEW YOUR MEEGO AI PLAN</b>` : `💳 <b>MEEGO AI · ${tier} PLAN</b>`,
+    renew ? "Thank you for being with MEEGO AI! 🙏 Renew now to keep your access." : "Thank you for choosing MEEGO AI! 🙏",
+    "",
+    `📦 Plan: <b>${tier}</b> (${pr.days} days)`,
+    `💰 Amount: <b>RM${pr.rm}</b>`,
+    `📅 Active until <b>${addDays(base, pr.days)}</b> if approved today`,
+    ...(TRIAL.length ? [`🧪 Auto ${trialText} signals are being re-tested, so they're not included right now.`] : []),
+    "",
+    qr ? "📲 <b>Scan the QR</b> above, or transfer to:" : bank.length > 1 ? "Transfer to <b>any one</b> of these accounts:" : "Transfer to:",
+    ...bank.flatMap((b, k) => [...(k ? [""] : []), `🏦 ${bank.length > 1 ? `${k + 1}. ` : ""}<b>${esc(b.bank)}</b>`, `👤 ${esc(b.name)}`, `🔢 <code>${esc(b.acc)}</code> (tap to copy)`]),
+    "",
+    "✅ <b>What to do</b>",
+    `1. Pay exactly <b>RM${pr.rm}</b>.`,
+    "2. Send the <b>receipt screenshot</b> (or PDF) here.",
+    "3. MEEGO AI checks it, then the admin turns on your plan.",
+  ].join("\n");
+  const all = await prices(), others = TIERS.filter((t) => t !== tier).map((t) => ({ text: `${t} · RM${all[t].rm}`, callback_data: `buy|${t}` }));
+  const extra = payId ? { reply_markup: { inline_keyboard: [others, [{ text: "✖ Cancel", callback_data: `pc|${payId}` }]] } } : {};
+  if (qr) {
+    const fits = text.replace(/<[^>]+>/g, "").length <= 1000; // Telegram's caption limit is 1024
+    const r = await tg("sendPhoto", { chat_id: chatId, photo: qr, ...(fits ? { caption: text, parse_mode: "HTML", ...extra } : {}) });
+    if (r.ok && fits) return r;
+    if (!r.ok) console.error("QR not sent", r.description);
+    if (!r.ok) return send(chatId, text.replace("📲 <b>Scan the QR</b> above, or transfer to:", "Transfer to:"), extra);
+  }
+  return send(chatId, text, extra);
+}
+async function startPayment(chatId, tier, a) {
   if (!TIERS.includes(tier)) return;
   const bank = await bankInfo();
   if (!bank) {
-    for (const ad of await adminIds()) await send(ad, "⚠️ A customer tried to pay but the bank details aren't set. Send:\n<code>/setbank Bank name | Account holder name | Account number</code>");
+    for (const ad of await adminIds()) await send(ad, "⚠️ A customer tried to pay but the bank details aren't set. Send:\n<code>/setbank Bank name | Account holder name | Account number</code>\nand your QR with <code>/setqr</code>");
     return send(chatId, "Online payment isn't ready yet. Please contact the admin.");
   }
   const pr = (await prices())[tier];
-  const { data, error } = await db.from("tg_payments").insert({ chat_id: chatId, tier, amount: pr.rm, days: pr.days, status: "waiting" }).select("id").single();
-  if (error || !data) return send(chatId, "Something went wrong. Please try again in a minute.");
-  await setState(chatId, `pay|${data.id}`);
-  return send(chatId, [
-    `💳 <b>MEEGO AI · ${tier}</b> · RM${pr.rm} for ${pr.days} days`,
-    "",
-    bank.length > 1 ? "Transfer to <b>any one</b> of these accounts:" : "Transfer to:",
-    ...bank.flatMap((b, i) => ["", `🏦 ${bank.length > 1 ? `${i + 1}. ` : ""}<b>${esc(b.bank)}</b>`, `👤 ${esc(b.name)}`, `🔢 <code>${esc(b.acc)}</code>`]),
-    "",
-    `Transfer exactly <b>RM${pr.rm}</b>, then send the <b>receipt screenshot</b> (or PDF) here.`,
-    "MEEGO AI checks it and your plan turns on as soon as it's confirmed.",
-  ].join("\n"));
+  // tapping the button again uses the same open payment instead of making a new one
+  const { data: open } = await db.from("tg_payments").select("id,amount,days").eq("chat_id", chatId).eq("tier", tier).eq("status", "waiting").order("created_at", { ascending: false }).limit(1);
+  let id = open?.[0] && Number(open[0].amount) === Number(pr.rm) && open[0].days === pr.days ? open[0].id : null;
+  if (!id) {
+    const { data, error } = await db.from("tg_payments").insert({ chat_id: chatId, tier, amount: pr.rm, days: pr.days, status: "waiting" }).select("id").single();
+    if (error || !data) return send(chatId, "Something went wrong. Please try again in a minute.");
+    id = data.id;
+  }
+  await setState(chatId, `pay|${id}`);
+  return sendPayInfo(chatId, a, tier, bank, id);
+}
+async function cancelPayment(chatId, msgId, id) {
+  const { data } = await db.from("tg_payments").update({ status: "cancelled", updated_at: new Date().toISOString() }).eq("id", id).eq("chat_id", chatId).eq("status", "waiting").select("id");
+  await tg("editMessageReplyMarkup", { chat_id: chatId, message_id: msgId, reply_markup: { inline_keyboard: [] } });
+  if (!data?.length) return send(chatId, "That payment is already being handled.");
+  if ((await getState(chatId))?.step === `pay|${id}`) await clearState(chatId);
+  return send(chatId, "Payment cancelled. Tap 👤 My plan whenever you want to renew.");
+}
+// Admin: /setqr, then the QR picture (or the picture with the caption /setqr)
+async function saveQr(chatId, a, msg) {
+  await clearState(chatId);
+  await db.from("app_settings").upsert({ key: "pay_qr", value: msg.photo[msg.photo.length - 1].file_id });
+  const bank = await bankInfo();
+  if (!bank) return send(chatId, "✅ QR saved. One more step, your account (customers can't pay without it):\n<code>/setbank Bank name | Account holder name | Account number</code>");
+  await send(chatId, "✅ QR saved. This is what customers will see:");
+  return sendPayInfo(chatId, a, "Pro", bank, null);
 }
 const normName = (v) => String(v || "").toUpperCase().replace(/[^A-Z ]/g, " ").replace(/\s+/g, " ").trim();
 const digitsOf = (v) => String(v || "").replace(/\D/g, "");
@@ -2598,8 +2644,9 @@ async function onCallback(q) {
     const s = { id: sig.id, ...sig.data };
     return editLive(row ?? { chat_id: chatId, message_id: msgId, title: kindOf(s.kind).title, created_at: new Date().toISOString() }, s, {});
   }
-  if (kind === "plans") return showPlans(chatId);
-  if (kind === "buy") return startPayment(chatId, x);
+  if (kind === "plans") return showPlans(chatId); // Renew: choose a plan first, then the QR and account (admin, 24 Dec 2026)
+  if (kind === "buy") return startPayment(chatId, x, a);
+  if (kind === "pc") return cancelPayment(chatId, msgId, x);
   if (!a.admin) return;
   if (kind === "pa" || kind === "pr") return decidePayment(chatId, msgId, x, kind === "pa");
   const edit = (text, markup) => tg("editMessageText", { chat_id: chatId, message_id: msgId, text, parse_mode: "HTML", reply_markup: markup ?? { inline_keyboard: [] } });
@@ -2688,6 +2735,7 @@ async function cmdAdmin(chatId, a, text) {
       "<b>Payments</b>",
       "<code>/setbank Bank | Account holder name | Account number</code> where customers transfer (replaces all)",
       "<code>/addbank Bank | Account holder name | Account number</code> add another account",
+      "<code>/setqr</code> then send your DuitNow QR photo: shown after a customer chooses a plan",
       "<code>/setprice Pro 35 30</code> change a plan's price (RM) and days",
       "<code>/payments</code> latest payments. New receipts come to you with ✅ Approve / ❌ Reject.",
       "",
@@ -3474,7 +3522,7 @@ THE SERVICE
 - __STATUS__
 - Signal messages: Entry, entry zone, TP1, TP2, TP3 and SL. Close 1/3 at each TP; after TP1 the SL goes to entry, so the rest should close around break-even at worst; after TP2 it goes to TP1. "Running pips" is the profit now, "Floating pips" a loss now.
 - Labels on some signals: AI Confidence = how often similar setups reached TP1 in past data, not a promise. Quality Setup A+ (best) to D comes from the same past data. Expected Move = how far similar trades usually went before the SL. Zone strength STRONGEST / STRONG / WEAK is about the zone only.
-- Plans (30 days unless the price line says otherwise): see PRICES. Renew: 👤 My plan, choose a plan, bank transfer, send the receipt here, the admin approves.
+- Plans (30 days unless the price line says otherwise): see PRICES. Renew: 👤 My plan > Renew > choose a plan; the bot sends the QR and account number; pay the exact amount, send the receipt here, the admin approves. Never give a bank account number yourself.
 
 MT5 EA (button 🤖 MT5 EA sends the file and the member's own key)
 1. Save the file. MT5: File > Open Data Folder > MQL5 > Experts, put it there. Navigator: right-click Expert Advisors > Refresh.
@@ -3569,6 +3617,12 @@ async function onMessage(msg) {
   // Admin: button flows (no typing commands)
   if (a.admin) {
     const st = await getState(chatId);
+    if (msg.photo?.length && (/^\/setqr\b/i.test(String(msg.caption || "").trim()) || (st?.step === "setqr" && Date.now() - new Date(st.updated_at).getTime() < 30 * 60000))) return saveQr(chatId, a, msg);
+    if (/^\/setqr\b/.test(t)) {
+      if (/\boff\b/.test(t)) { await clearState(chatId); await db.from("app_settings").delete().eq("key", "pay_qr"); return send(chatId, "QR removed. Customers see the account number only."); }
+      await setState(chatId, "setqr");
+      return send(chatId, "📲 Now send your <b>DuitNow QR</b> here as a <b>photo</b> (not as a file).\n\n<code>/setqr off</code> removes it.");
+    }
     if (!ask && t.includes("add customer")) {
       await setState(chatId, "add");
       return send(chatId, "Send the customer's Telegram <b>username</b> (for example <code>@ali</code>).\n\nNo username? Ask them to press START in this bot and send you the MEEGO ID it shows, then paste that number here.");
