@@ -201,7 +201,7 @@ function signalText(s, title, live) {
   const ty = swingType(s);
   if (ty) lines.push(`🏷 Type: <b>${ty[0]}</b> (${ty[2]})`);
   if (s.zq) lines.push(`Zone strength: ${ZQ_ICON[s.zq] || ""} <b>${s.zq}</b>`);
-  if (/^BTC/.test(s.sym)) lines.push(`₿ BTC: 1 pip = $1 of price. The SL is far, so use a very small lot.${s.kind === "Swing" ? " This trade can run up to 20 days, overnight swap fees may apply." : " Closed after 24 hours at the latest."}`);
+  if (/^BTC/.test(s.sym)) lines.push(`₿ BTC: 1 pip = $1 of price. The SL is far: 0.01 lot loses about $${(Math.abs(s.entry - (s.sl0 ?? s.sl)) * 0.01).toFixed(2)} at the SL (if 1 lot = 1 BTC, check your broker). The MT5 EA does not copy BTC signals.${s.kind === "Swing" ? " This trade can run up to 20 days, overnight swap fees may apply." : " Closed after 24 hours at the latest."}`);
   if (s.setup === "STR") lines.push("⏳ Big targets: this trade can run from a few days up to 3 weeks. Overnight swap fees may apply.");
   if (s.setup === "PAT" && s.pattern) lines.push(`📐 Pattern: <b>${esc(s.pattern)}</b>${s.ptf ? " " + MTF(s.ptf) : ""}`);
   if (s.beta && (!s.status || s.status === "running")) lines.push(BETA_LINE);
@@ -554,7 +554,7 @@ async function cmdStrategy(chatId) {
     "• W1 = arah. D1 tengah pullback lawan W1 dan sentuh zone D1. H4 CHoCH atau BOS + FVG → entry.",
     "• TP 800 / 1,150 / 1,500 pips, SL 50–800 pips, paling lama 3 minggu. Jarang: 2–3 kali setahun.",
     "",
-    "<b>9. ₿ BTCUSD momentum</b> · kau sahaja, ujian",
+    "<b>9. ₿ BTCUSD momentum</b> · ke customer dengan label 🧪 BETA",
     "• Satu candle besar tutup (badan > 2.2× ATR, > 70% candle) → entry ikut arah. SL 1.5× ATR.",
     "• 📈 H1: TP 1R/2R/3R, 24 jam · ⭐ H4: TP 1.5R/3R/6R, 20 hari. EA tak ambil BTC.",
     "",
@@ -2508,14 +2508,15 @@ async function strongScan(sym, G, all) {
   Object.assign(s, tpPlan(sym, s.dir, s.entry, s.sl, STRONG.tp.map((p) => [0, p, p])));
   await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind: "Swing", sym, ...s, status: "running", auto: true, ...(STRONG.trial ? { trial: true } : autoTag("Swing")), time: Date.now(), src: srcNow(), closedAt: null } });
 }
-/* ---------- BTCUSD momentum candle: Intraday H1 + Swing H4, admin-only trial (admin, 25 Dec 2026: "Pasang dua-dua") ---------- */
+/* ---------- BTCUSD momentum candle: Intraday H1 + Swing H4 (admin, 25 Dec 2026: "Pasang dua-dua"), open to members as BETA the same day ("buat laa skali untuk customer") ---------- */
 // One very big candle (body over 2.2x the ATR(14) before it and over 70% of its range) closes -> market entry in its direction, SL 1.5 ATR from that close.
 // SL to entry after TP1, to TP1 after TP2 (always, no holdOn). The gold setups all lost or did nothing on BTC, so BTC has only this one.
 // Binance BTCUSDT, 0.04% cost, picked from ~750 variants on data before 2023, then checked on 2023-2026:
 //   Intraday H1, TP 1R/2R/3R, 24 h: 697 trades since 2020, TP1 53%, +28R before 2023, +42R after (only +16R of 211 trades since Dec 2024, +7R entered 5 min late)
 //   Swing H4, TP 1.5R/3R/6R, 20 days, 0.03% a day swap: 199 trades since Sep 2017, TP1 45%, +34R / +33R, worst drawdown 7R. Both also made money on ETH.
 // Runs from the every-minute cron, minutes 2-12 of the hour, once per hour: one candle request an hour (Twelve Data allows 800 calls a day).
-const BTC = { on: true, trial: true, sym: "BTCUSD", big: 2.2, body: 0.7, sl: 1.5, slip: 0.3, from: 2, to: 12,
+const BTC = { on: true, trial: false, // trial: true = admin only
+  sym: "BTCUSD", big: 2.2, body: 0.7, sl: 1.5, slip: 0.3, from: 2, to: 12,
   Intraday: { tf: 60, life: 24, tp: [[1], [2], [3]] }, Swing: { tf: 240, life: 480, tp: [[1.5], [3], [6]] } };
 const isGold = (sym) => /^XAU/.test(sym || "");
 function btcMomentum(c) {
@@ -3347,7 +3348,7 @@ async function cmdEA(chatId, a, text) {
   const host = new URL(SB_URL).origin;
   await send(chatId, [
     "🤖 <b>MEEGO AI · MT5 EA</b>",
-    "The EA copies MEEGO AI signals into your MT5 by itself: entry, SL, TP1/TP2/TP3, SL to entry after TP1, and lot size from your risk %.",
+    "The EA copies MEEGO AI signals into your MT5 by itself: entry, SL, TP1/TP2/TP3, SL to entry after TP1, and lot size from your risk %. Gold (XAUUSD) only: BTCUSD signals are not copied.",
     "",
     `🔑 Your EA key (keep it private):\n<code>${key}</code>`,
     "",
@@ -3581,7 +3582,7 @@ async function cmdAdmin(chatId, a, text) {
       if (list.length) await db.from("app_settings").upsert({ key: "scan_pairs", value: list.join(",") });
     }
     const cfg = await settings();
-    return send(chatId, `🤖 <b>MEEGO AI auto setups</b>: <b>${cfg.auto_scan === "off" ? "OFF" : "ON"}</b>\nPairs: <b>${esc(cfg.scan_pairs || "XAUUSD")}</b>\n\n<code>/autoscan on</code> · <code>/autoscan off</code>\n<code>/autoscan pairs XAUUSD</code>\nBTCUSD has its own scan (H1 + H4 momentum, admin only)`);
+    return send(chatId, `🤖 <b>MEEGO AI auto setups</b>: <b>${cfg.auto_scan === "off" ? "OFF" : "ON"}</b>\nPairs: <b>${esc(cfg.scan_pairs || "XAUUSD")}</b>\n\n<code>/autoscan on</code> · <code>/autoscan off</code>\n<code>/autoscan pairs XAUUSD</code>\nBTCUSD has its own scan (H1 + H4 momentum)`);
   }
   if (cmd === "/post") {
     const side = (parts[1] || "").toUpperCase(), sym = (parts[2] || "").toUpperCase();
@@ -4354,7 +4355,7 @@ function isQuestion(text) {
   const w = text.replace(/[^\p{L}\p{N}?' ]+/gu, " ").trim();
   return /\?/.test(w) || w.split(/\s+/).length > 3 || (CHAT_WORDS.test(w) && w.includes(" "));
 }
-const CHAT_PROMPT = `You are the MEEGO AI assistant inside the Telegram bot @MeegoAISignalBot, a paid gold (XAUUSD) signal service. You answer members' questions.
+const CHAT_PROMPT = `You are the MEEGO AI assistant inside the Telegram bot @MeegoAISignalBot, a paid signal service for gold (XAUUSD), with some BTCUSD signals. You answer members' questions.
 
 HOW TO ANSWER
 - Use the member's language and tone: casual Malay when they write Malay, English when they write English. Simple words; many members are beginners.
@@ -4376,6 +4377,11 @@ GOLD MATHS (check the numbers before you answer)
 - Loss at the SL = pips x value per pip x number of positions. Example: 0.01 lot, SL 50 pips = $5; three positions of 0.01 = $15.
 - Margin for 0.01 lot = about gold price / leverage in dollars. Cent accounts are usually 100 times smaller, but lot sizes differ: check with the broker.
 - Risking 1-2% of the balance on one trade is a common guideline. Small balance and wide Swing SL usually don't fit together.
+
+BTCUSD (BETA, Intraday and Swing only, no Scalping)
+- Setup: one very big candle closes (H1 for Intraday, H4 for Swing), entry in its direction. After TP1 the SL always goes to entry.
+- In this bot 1 pip of BTC = $1 of price. If 1 lot = 1 BTC (most brokers, check the contract size), 0.01 lot = $0.01 per $1 move: SL $700 away = $7 loss.
+- Signals can come at any hour, weekends too. Not every month has many. The MT5 EA does NOT copy BTC signals; the member enters them by hand.
 
 THE SERVICE
 - Signals: Scalping, Intraday, and Priority Swing. Buttons: ⚡ Scalping, 📈 Intraday, ⭐ Swing show what is running; 🧭 Direction today's trend; 🖼 Chart Scanner reads a chart screenshot; 📊 History results; 📰 News important USD news; 👤 My plan plan and renewal; 🤖 MT5 EA the auto-copy EA.
