@@ -208,6 +208,7 @@ function signalText(s, title, live) {
   if (s.zq) tags.push(`Zone strength: ${ZQ_ICON[s.zq] || ""} <b>${s.zq}</b>`);
   const coin = /^BTC/.test(s.sym) ? "BTC" : /^ETH/.test(s.sym) ? "ETH" : "";
   if (coin) notes.push(`${coin === "BTC" ? "₿" : "Ξ"} ${coin}: 1 pip = $1 of price. The SL is far: 0.01 lot loses about $${(Math.abs(s.entry - (s.sl0 ?? s.sl)) * 0.01).toFixed(2)} at the SL (if 1 lot = 1 ${coin}, check your broker). The MT5 EA does not copy ${coin} signals.${s.kind === "Swing" ? " This trade can run up to 20 days, overnight swap fees may apply." : " Closed after 24 hours at the latest."}`);
+  if (isFx(s.sym)) notes.push(`💱 ${s.sym}: 0.01 lot loses about $${(Math.abs(s.entry - (s.sl0 ?? s.sl)) * 1000 / (s.sym.endsWith("JPY") ? s.entry : 1)).toFixed(2)} at the SL (if 1 lot = 100,000, check your broker). The MT5 EA does not copy forex signals. This trade can run up to 2 weeks, overnight swap fees may apply.`);
   if (s.setup === "STR") notes.push("⏳ Big targets: this trade can run from a few days up to 3 weeks. Overnight swap fees may apply.");
   if (s.setup === "PAT" && s.pattern) tags.push(`📐 Pattern: <b>${esc(s.pattern)}</b>${s.ptf ? " " + MTF(s.ptf) : ""}`);
   if (BETA.length && s.beta && (!s.status || s.status === "running")) notes.push(BETA_LINE);
@@ -360,7 +361,7 @@ async function refreshLive() {
   for (const row of rows) {
     const s = byId[row.signal_id];
     if (!s) { await db.from("tg_live").delete().eq("chat_id", row.chat_id).eq("message_id", row.message_id); continue; }
-    if (s.status === "running" && !isGold(s.sym) && new Date().getUTCMinutes() % 15 >= 5) continue; // BTC and ETH messages: every 15 minutes, or the Refresh button
+    if (s.status === "running" && !checkNow(s.sym)) continue; // BTC and ETH messages: every 15 minutes, forex every 30, or the Refresh button
     if (await editLive(row, s, cache) === false) return;
     await new Promise((r) => setTimeout(r, 40));
   }
@@ -520,6 +521,7 @@ async function cmdStrategy(chatId) {
   await send(chatId, [ // its own message: Telegram allows 4,096 characters
     "<b>🔒 KAU SAHAJA (ujian)</b>",
     "• <b>SNR Swing</b> (Breakout + Rejection): D1 atau H4, hanya bila D1 tengah pullback.",
+    "• <b>💱 EURUSD, GBPUSD, USDJPY</b>: candle H4 besar ikut trend (EMA50 / EMA200) → entry. SL 1× ATR, TP 1R / 2R / 3R.",
     "• <b>💎 Strong Swing</b>: W1 arah → D1 pullback ke zone → H4 CHoCH/BOS + FVG. TP 800 / 1,150 / 1,500 pips.",
     "• <b>Selepas news</b>: actual, candle M15 pertama dan trend H1 sama arah → tunggu M15 tutup di luar candle news.",
     "• <b>🔮 AI forecast</b> untuk news akan datang.",
@@ -548,13 +550,13 @@ async function cmdStrategy(chatId) {
     "<b>⛔ Ditutup</b>: S&amp;D Scalping, SNR Breakout M3, SNR Rejection Intraday, Continuation, Zone King, 8 AM, 9:59.",
   ].join(NL), { reply_markup: ADMIN_MENU });
 }
-// BTC and ETH results in R (the amount risked), kept apart: a BTC "pip" is $1, so adding it to the gold pips would make the totals meaningless
+// BTC, ETH and forex results in R (the amount risked), kept apart: a BTC "pip" is $1, so adding it to the gold pips would make the totals meaningless
 function btcStats(list) {
-  return BTC.syms.flatMap((sym) => {
+  return [...BTC.syms, ...FXM.syms].flatMap((sym) => {
     const c = list.filter((s) => s.sym === sym && s.setup === "MOM");
     if (!c.length) return [];
     const r = c.reduce((t, s) => t + sigPips(s) / pipsBetween(s.entry, s.sl0 ?? s.sl, s.sym), 0);
-    return ["", `${sym === "BTCUSD" ? "₿" : "Ξ"} <b>${sym}</b> (all, not in the totals above): ${c.length} closed · TP1 hit ${c.filter(isWin).length} · <b>${r > 0 ? "+" : ""}${r.toFixed(1)}R</b>`];
+    return ["", `${sym === "BTCUSD" ? "₿" : sym === "ETHUSD" ? "Ξ" : "💱"} <b>${sym}</b> (all, not in the totals above): ${c.length} closed · TP1 hit ${c.filter(isWin).length} · <b>${r > 0 ? "+" : ""}${r.toFixed(1)}R</b>`];
   });
 }
 async function cmdHistory(chatId, a) {
@@ -725,6 +727,22 @@ function goldOpen(t) {
   if (h > 17) return hol(new Date(d.getTime() + 86400000)) !== 0; // the evening belongs to the next trading day
   return !(h * 60 + d.getUTCMinutes() >= hol(d));
 }
+// Forex trades Sunday 17:00 to Friday 17:00 New York time. A forex day, and its H4 candles, start at 17:00 New York (MT5 brokers and TradingView do the same)
+function nyDay(t) { // hours to add to UTC so that 17:00 New York becomes 00:00
+  const y = new Date(t).getUTCFullYear(), sun = (mo, n) => { const d = new Date(Date.UTC(y, mo, 1)); return Date.UTC(y, mo, 1 + ((7 - d.getUTCDay()) % 7) + 7 * (n - 1)); };
+  return t >= sun(2, 2) + 7 * 3600000 && t < sun(10, 1) + 6 * 3600000 ? 3 : 2;
+}
+const fxOpen = (t) => { const w = new Date(t + nyDay(t) * 3600000).getUTCDay(); return w > 0 && w < 6; };
+function fxH4(h1) {
+  const out = [];
+  for (const x of h1) {
+    if (!fxOpen(x.t)) continue;
+    const sh = nyDay(x.t) * 3600000, b = Math.floor((x.t + sh) / 14400000) * 14400000 - sh, last = out[out.length - 1];
+    if (last && last.t === b) { last.h = Math.max(last.h, x.h); last.l = Math.min(last.l, x.l); last.c = x.c; }
+    else out.push({ t: b, o: x.o, h: x.h, l: x.l, c: x.c });
+  }
+  return out;
+}
 // Merge candles into a bigger timeframe (e.g. 1min -> 5min, 1h -> 4h), aligned to clock time
 function group(c, minutes) {
   const ms = minutes * 60000, out = [];
@@ -742,7 +760,7 @@ function tfTrend(c) {
   return sc >= 2 ? 1 : sc <= -2 ? -1 : 0;
 }
 const TF_LABEL = (v) => (v === 1 ? "🟢 Bullish" : v === -1 ? "🔴 Bearish" : v === 0 ? "⚪ Sideways" : "▫️ –");
-// BTC / ETH for the direction: one request each (Twelve Data allows 8 a minute). M15 and the last 33 hours come from the M1 candles, the older hours from the H1 list the hourly coin scan saved
+// BTC, ETH and forex for the direction: one request each (Twelve Data allows 8 a minute). M15 and the last 33 hours come from the M1 candles, the older hours from the H1 list their scan saved
 async function coinFrames(p) {
   const H = 3600000, m1 = await candles(p, "1min"), { data } = await db.from("price_cache").select("data").eq("key", `${p.slice(0, 3)}/${p.slice(3)}|1h`).maybeSingle();
   const old = data?.data?.candles, cut = (ms) => Math.ceil((m1[0]?.t ?? 0) / ms) * ms, m15 = group(m1.filter((x) => x.t >= cut(H / 4)), 15);
@@ -752,7 +770,7 @@ async function coinFrames(p) {
 }
 async function pairDirection(p) {
   const [m1, m15, h1] = isGold(p) ? [await candles(p, "1min"), await candles(p, "15min"), await candles(p, "1h")] : await coinFrames(p);
-  const tf = { M1: tfTrend(m1), M5: tfTrend(group(m1, 5)), M15: tfTrend(m15), H1: tfTrend(h1), H4: tfTrend(group(h1, 240)) };
+  const tf = { M1: tfTrend(m1), M5: tfTrend(group(m1, 5)), M15: tfTrend(m15), H1: tfTrend(h1), H4: tfTrend(isFx(p) ? fxH4(h1) : group(h1, 240)) };
   const weight = { M1: 0.5, M5: 1, M15: 1.5, H1: 2, H4: 2.5 };
   let score = 0, used = 0;
   for (const k of Object.keys(tf)) if (tf[k] !== null) { score += tf[k] * weight[k]; used += weight[k]; }
@@ -763,7 +781,7 @@ async function pairDirection(p) {
 async function cmdDirection(chatId, a) {
   if (!a.admin && !a.tier) return send(chatId, noPlan(a));
   const video = playVideo(chatId, "direction", "🧭 <b>MEEGO AI</b> · reading today's direction…", "✅ <b>MEEGO AI</b> · direction ready");
-  const rows = await Promise.all(["XAUUSD", ...BTC.syms].map((p) => pairDirection(p).catch(() => ({ p, tf: {}, bias: null, price: null })))); // ETHUSD: admin, 26 Dec 2026
+  const rows = await Promise.all(["XAUUSD", ...BTC.syms, ...FXM.syms].map((p) => pairDirection(p).catch(() => ({ p, tf: {}, bias: null, price: null })))); // ETHUSD and the 3 forex pairs: admin, 26 Dec 2026
   await video;
   const blocks = rows.map((r) => {
     const head = r.bias === 1 ? "🟢" : r.bias === -1 ? "🔴" : "⚪";
@@ -1160,12 +1178,12 @@ function holdOn(s, bar, h1) {
   const c = h1.filter((x) => x.t + 3600000 <= bar.t + 60000);
   return c.length > 6 && (bar.c - s.tps[0]) * s.dir > 0 && (c.at(-1).c - c.at(-7).c) * s.dir > 0;
 }
-// Starts of the whole quarters of an hour between the given times that have no M1 candle (gold: only while the market is open)
-function missingQuarters(times, gold) {
+// Starts of the whole quarters of an hour between the given times that have no M1 candle (gold and forex: only while the market is open)
+function missingQuarters(times, open) {
   const Q = 900000, out = new Set();
   for (let i = 1; i < times.length; i++) {
     const from = Math.ceil((times[i - 1] + (i > 1 ? 60000 : 0)) / Q) * Q; // times[0] is the signal, the others are M1 candles
-    for (let t = from; t + Q <= times[i]; t += Q) if (!gold || goldOpen(t)) out.add(t);
+    for (let t = from; t + Q <= times[i]; t += Q) if (!open || open(t)) out.add(t);
   }
   return out;
 }
@@ -1174,7 +1192,7 @@ async function watchSignals(list) {
   const bySym = {};
   for (const s of list) (bySym[s.sym + "|" + (s.src || "TD")] ??= []).push(s);
   for (const sigs of Object.values(bySym)) {
-    const gold = /^XAU/.test(sigs[0].sym), m1 = (await candlesOf(sigs[0], "1min")).filter((x) => !gold || goldOpen(x.t)); // Twelve Data also sends candles while gold is closed
+    const open = isGold(sigs[0].sym) ? goldOpen : isFx(sigs[0].sym) ? fxOpen : null, m1 = (await candlesOf(sigs[0], "1min")).filter((x) => !open || open(x.t)); // Twelve Data also sends candles while gold is closed
     if (!m1.length) continue;
     let m15 = null, h1 = null;
     for (const s of sigs) {
@@ -1182,7 +1200,7 @@ async function watchSignals(list) {
       let path = m1.filter((x) => x.t >= s.time);
       // Quarters without M1 candles (before the oldest one, or while the prices were cut off): M15 there, and only there.
       // Until 25 Dec 2026 an old signal was followed on M15 alone, with the candle still running: what happened after a TP in that candle was missed.
-      const gaps = missingQuarters([s.time, ...path.map((x) => x.t)], gold);
+      const gaps = missingQuarters([s.time, ...path.map((x) => x.t)], open);
       if (gaps.size) path = (m15 ??= await candlesOf(s, "15min")).filter((x) => gaps.has(x.t)).concat(path).sort((x, y) => x.t - y.t);
       let hit = null, filled = s.pending ? null : s.filled || s.time;
       const stage0 = s.tpHit || 0;
@@ -2574,7 +2592,7 @@ function btcMomentum(c) {
   const A = wAtr(c), x = c[n], b = x.c - x.o, k = Math.abs(b) / A[n - 1], full = Math.abs(b) / (x.h - x.l || 1e-9);
   return k > BTC.big && full > BTC.body ? { dir: Math.sign(b), entry: x.c, sl: x.c - Math.sign(b) * BTC.sl * A[n], k, full, t: x.t } : null;
 }
-const scanKey = (sym) => sym.slice(0, 3).toLowerCase() + "_scan"; // btc_scan, eth_scan
+const scanKey = (sym) => sym.slice(0, 3).toLowerCase() + "_scan"; // btc_scan, eth_scan, eur_scan, gbp_scan, usd_scan
 async function btcScan(now = Date.now()) {
   const min = new Date(now).getUTCMinutes(), hour = Math.floor(now / 3600000) * 3600000;
   if (!BTC.on || min < BTC.from || min > BTC.to) return;
@@ -2593,21 +2611,66 @@ async function coinScan(sym, now, hour) {
     const q = c.at(-1)?.t === hour - m ? btcMomentum(c) : null;
     if (q) found.push([kind, k, q]);
   }
-  if (found.length) {
-    const live = await livePrice(sym).catch(() => null);
-    if (live === null) return; // try again next minute
-    const { data } = await db.from("signals").select("id,data").eq("data->>setup", "MOM").order("updated_at", { ascending: false }).limit(40), mine = (data ?? []).map((r) => r.data).filter((s) => s && s.setup === "MOM" && s.sym === sym && !s.test);
-    for (const [kind, k, q] of found) {
-      const key = "MOM" + k.tf + "_" + q.t, risk = Math.abs(q.entry - q.sl), d = digits(sym);
-      if (mine.some((s) => s.kind === kind && (s.status === "running" || s.zkey === key))) continue; // one running of each kind
-      if ((live - q.sl) * q.dir <= 0 || Math.abs(live - q.entry) > BTC.slip * risk) { console.log(sym + " signal skipped, price moved", kind, q.dir, q.entry, live); continue; }
-      const s = { dir: q.dir, entry: Number(live.toFixed(d)), sl: Number(q.sl.toFixed(d)) };
-      await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, ...s, ...tpPlan(sym, s.dir, s.entry, s.sl, k.tp), zkey: key, order: "instant", setup: "MOM", life: k.life, ptf: k.tf,
-        note: `🤖 MEEGO AI · ${TFN(k.tf)} momentum candle · body ${q.k.toFixed(1)}x normal (ATR), ${Math.round(q.full * 100)}% of the candle`,
-        status: "running", auto: true, ...(BTC.trial ? { trial: true } : autoTag(kind)), time: now, src: "TD", closedAt: null } });
-    }
-  }
+  if (found.length && !(await momSave(sym, found, now, BTC))) return; // no price: try again next minute
   await db.from("app_settings").upsert({ key: scanKey(sym), value: String(hour) });
+}
+// Sends the found momentum candles as signals. false = no live price
+async function momSave(sym, found, now, C) {
+  const live = await livePrice(sym).catch(() => null);
+  if (live === null) return false;
+  const { data } = await db.from("signals").select("id,data").eq("data->>setup", "MOM").order("updated_at", { ascending: false }).limit(40), mine = (data ?? []).map((r) => r.data).filter((s) => s && s.setup === "MOM" && s.sym === sym && !s.test);
+  for (const [kind, k, q] of found) {
+    const key = "MOM" + k.tf + "_" + q.t, risk = Math.abs(q.entry - q.sl), d = digits(sym);
+    if (mine.some((s) => s.kind === kind && (s.status === "running" || s.zkey === key))) continue; // one running of each kind
+    if ((live - q.sl) * q.dir <= 0 || Math.abs(live - q.entry) > C.slip * risk) { console.log(sym + " signal skipped, price moved", kind, q.dir, q.entry, live); continue; }
+    const s = { dir: q.dir, entry: Number(live.toFixed(d)), sl: Number(q.sl.toFixed(d)) };
+    await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, ...s, ...tpPlan(sym, s.dir, s.entry, s.sl, k.tp), zkey: key, order: "instant", setup: "MOM", life: k.life, ptf: k.tf,
+      note: `🤖 MEEGO AI · ${TFN(k.tf)} momentum candle${C.why ?? ""} · body ${q.k.toFixed(1)}x normal (ATR), ${Math.round(q.full * 100)}% of the candle`,
+      status: "running", auto: true, ...(C.trial ? { trial: true } : autoTag(kind)), time: now, src: "TD", closedAt: null } });
+  }
+  return true;
+}
+/* ---------- EURUSD, GBPUSD, USDJPY: H4 momentum candle with the trend, Swing (admin, 26 Dec 2026: "buat untuk gbpusd,usdjpy dan eurusd pulak"), admin-only trial ---------- */
+// The gold setups and the BTC / ETH rules lose on forex. This one: the same big H4 candle (body over 2.2x ATR, over 70% of the range), only on the side of the trend (EMA50 above / below EMA200),
+// SL 1 ATR, TP 1R / 2R / 3R, SL to entry after TP1, 2 weeks at most. Found on EURUSD (1,326 rules tried), then used unchanged on the others. HFM H4 candles since Sep 2007, spread 1.2 / 1.6 / 1.4 pips:
+//   EURUSD 171 trades TP1 62% +54R, GBPUSD 178 53% +24R (flat since 2023), USDJPY 138 58% +31R. About 27 signals a year for all three, swap not counted.
+//   This code replayed on H1 candles since 2012, no entry on a closed market: EURUSD 147 +53R, GBPUSD 149 +20R, USDJPY 115 +37R, all three together 13.5R worst drawdown; 2015 lost 9R, 2024 and 2025 were flat.
+//   7 other pairs that were never looked at, Jul 2023 - Dec 2026: 144 trades, +18R. H4 candles that start at other hours are weaker, so they must start at 17:00 New York (fxH4).
+//   When two or three pairs signal at the same moment (47 of 354 times) it was always the same side of the dollar: they can all lose together.
+// Every-minute cron, minutes 3-14 after an H4 candle closed: one candle request a pair, 6 times a day.
+const FXM = { on: true, trial: true, // trial: true = admin only
+  syms: ["EURUSD", "GBPUSD", "USDJPY"], big: 2.2, body: 0.7, sl: 1, slip: 0.3, from: 3, to: 14, why: " with the trend",
+  Swing: { tf: 240, life: 336, tp: [[1], [2], [3]] } };
+const isFx = (sym) => FXM.syms.includes(sym);
+// Is it time to look at a running trade or message again? Gold always, the coins every 15 minutes, forex every 30 while it is open (Twelve Data allows 800 calls a day)
+const checkNow = (sym) => { const m = new Date().getUTCMinutes(); return isGold(sym) || (isFx(sym) ? m % 30 < 5 && fxOpen(Date.now() - 1800000) : m % 15 < 5); };
+function fxMomentum(c) {
+  const n = c.length - 1;
+  if (n < 299) return null; // EMA200 needs a run-up
+  const A = wAtr(c), x = c[n], b = x.c - x.o, k = Math.abs(b) / A[n - 1], full = Math.abs(b) / (x.h - x.l || 1e-9), cl = c.map((v) => v.c), up = ema(cl, 50)[n] - ema(cl, 200)[n];
+  return k > FXM.big && full > FXM.body && b * up > 0 ? { dir: Math.sign(b), entry: x.c, sl: x.c - Math.sign(b) * FXM.sl * A[n], k, full, t: x.t } : null;
+}
+async function fxScan(now = Date.now()) {
+  const min = new Date(now).getUTCMinutes(), hour = Math.floor(now / 3600000) * 3600000;
+  if (!FXM.on || min < FXM.from || min > FXM.to) return;
+  const { data: st } = await db.from("app_settings").select("key,value").in("key", ["auto_scan", ...FXM.syms.map(scanKey)]), val = (k) => (st ?? []).find((r) => r.key === k)?.value;
+  if (val("auto_scan") === "off") return;
+  // an H4 candle closed at this hour and the market is still open (not Friday 17:00 or Sunday 17:00 New York)
+  const closed = (hour / 3600000 + nyDay(hour)) % 4 === 0 && fxOpen(hour) && fxOpen(hour - 1);
+  for (const sym of FXM.syms) {
+    const done = val(scanKey(sym));
+    if (done === undefined || (closed && done !== String(hour))) await fxPairScan(sym, now, hour, closed).catch((e) => console.error(sym + " scan failed", e)); // one pair without prices doesn't stop the others
+  }
+}
+async function fxPairScan(sym, now, hour, closed) {
+  const H = await candles(sym, "1h");
+  if (!H.length) return;
+  if (closed) {
+    if (H.at(-1).t !== hour) return; // the candle of this hour isn't there yet: try again next minute
+    const c = fxH4(H.slice(0, -1)), q = (hour - c.at(-1)?.t) === 14400000 ? fxMomentum(c) : null;
+    if (q && !(await momSave(sym, [["Swing", FXM.Swing, q]], now, FXM))) return;
+  }
+  await db.from("app_settings").upsert({ key: scanKey(sym), value: closed ? String(hour) : "0" }); // "0": first run ever, the H1 list is saved for the Direction button
 }
 /* ---------- Zone King + compression (gold M30), admin-only trial ---------- */
 // From the CMS / Mansor Sapari video "Rahsia Sharp Entry dalam Zone King" (2 Dec 2026):
@@ -2809,12 +2872,12 @@ async function autoScan() {
   if (marketOpen(new Date(), "XAUUSD") && goldOpen(Date.now()) && goldOpen(Date.now() - 15 * 60000)) await sourceNews(cfg).catch((e) => console.error("source news", e));
   const { data } = await db.from("signals").select("id,data").order("updated_at", { ascending: false }).limit(300);
   const all = (data ?? []).map((r) => ({ id: r.id, ...r.data })).filter((s) => s && s.sym);
-  const running = all.filter((s) => s.status === "running" && s.auto && (isGold(s.sym) || new Date().getUTCMinutes() % 15 < 5)); // BTC and ETH every 15 minutes: their M1 candles are read back, so nothing is missed
+  const running = all.filter((s) => s.status === "running" && s.auto && checkNow(s.sym)); // BTC and ETH every 15 minutes, forex every 30: their M1 candles are read back, so nothing is missed
   if (running.length) await watchSignals(running);
   const now = new Date();
   const quarter = now.getUTCMinutes() % 15 < 5; // other setups are looked for every 15 minutes, the gold S&D setups every 5
   if (!quarter && !SND) return;
-  const pairs = String(cfg.scan_pairs || "XAUUSD").split(",").map((p) => p.trim().toUpperCase()).filter((p) => p && !BTC.syms.includes(p)); // BTC and ETH have their own scan (btcScan)
+  const pairs = String(cfg.scan_pairs || "XAUUSD").split(",").map((p) => p.trim().toUpperCase()).filter((p) => p && !BTC.syms.includes(p) && !isFx(p)); // the coins and forex have their own scan (btcScan, fxScan)
   for (const sym of pairs) {
     const snd = SND && /^XAU/.test(sym);
     if (!marketOpen(now, sym) || (!quarter && !snd)) continue;
@@ -3648,7 +3711,7 @@ async function cmdAdmin(chatId, a, text) {
       if (list.length) await db.from("app_settings").upsert({ key: "scan_pairs", value: list.join(",") });
     }
     const cfg = await settings();
-    return send(chatId, `🤖 <b>MEEGO AI auto setups</b>: <b>${cfg.auto_scan === "off" ? "OFF" : "ON"}</b>\nPairs: <b>${esc(cfg.scan_pairs || "XAUUSD")}</b>\n\n<code>/autoscan on</code> · <code>/autoscan off</code>\n<code>/autoscan pairs XAUUSD</code>\nBTCUSD and ETHUSD have their own scan (H1 + H4 momentum)`);
+    return send(chatId, `🤖 <b>MEEGO AI auto setups</b>: <b>${cfg.auto_scan === "off" ? "OFF" : "ON"}</b>\nPairs: <b>${esc(cfg.scan_pairs || "XAUUSD")}</b>\n\n<code>/autoscan on</code> · <code>/autoscan off</code>\n<code>/autoscan pairs XAUUSD</code>\nBTCUSD and ETHUSD have their own scan (H1 + H4 momentum)\n${FXM.syms.join(", ")} too (H4 momentum with the trend${FXM.trial ? ", admin only" : ""})`);
   }
   if (cmd === "/post") {
     const side = (parts[1] || "").toUpperCase(), sym = (parts[2] || "").toUpperCase();
@@ -3915,7 +3978,7 @@ function resvgFonts() {
 }
 async function signalChart(s) {
   const mom = s.setup === "MOM", tf = s.kind === "Swing" || mom ? "1h" : "15min", h4 = s.setup === "STR" || (mom && s.kind === "Swing"), min = h4 ? 240 : tf === "1h" ? 60 : 15, raw = (await candles(s.sym, tf)).filter((x) => x.t <= s.time);
-  const list = (h4 ? groupShift(raw, 240, mom ? 0 : 2 * 3600000) : raw).slice(-CHART_N);
+  const list = (h4 ? (isFx(s.sym) ? fxH4(raw) : groupShift(raw, 240, mom ? 0 : 2 * 3600000)) : raw).slice(-CHART_N);
   if (list.length < 20) return null;
   const word = s.dir > 0 ? "BUY" : "SELL", my = new Date(s.time + 8 * 3600000), zt = Number((String(s.zkey || "").match(/^Z(\d{13})/) || [])[1] || 0);
   const why = String(s.note || "").replace(/^🤖 MEEGO AI · /, "").replace(/^(Demand|Supply) zone \S+ [\d.]+ - [\d.]+ · /, "");
@@ -4420,7 +4483,7 @@ async function onDbEvent(ev) {
     const chats = await audience(s.kind, !!s.trial);
     if (ev.op === "INSERT" && s.status === "running") {
       const sig = { id: ev.record.id, ...s };
-      const title = s.kind === "SOP" ? `📢 PR SOP ${s.wait ? "· WAIT (EA waits)" : "· ENTRY NOW"}` : s.test ? "🧪 EA TEST (not a real setup)" : s.setup === "SNR" && s.trial ? `📢 SNR BREAKOUT ${(swingType(s)?.[0] ?? s.kind).toUpperCase()} (admin only)` : s.setup === "REJ" && s.trial ? `📢 SNR REJECTION ${(swingType(s)?.[0] ?? s.kind).toUpperCase()} (admin only)` : s.news === "ai" ? "📰 AI NEWS SIGNAL (admin only)" : s.news === "after" ? "📰 NEWS BREAKOUT (admin only)" : s.nine && s.trial ? "📢 9:59 AM SETUP (admin only)" : s.setup === "BRK8" ? "📢 8 AM BREAK + RETEST (admin only)" : s.setup === "KING" ? "📢 ZONE KING (admin only)" : s.setup === "MOM" && s.trial ? `📢 ${s.sym.slice(0, 3)} MOMENTUM ${s.kind.toUpperCase()} (admin only)` : s.setup === "STR" && s.trial ? "📢 STRONG SWING (admin only)" : s.setup === "QM" && s.trial ? "📢 QM REVERSAL (admin only)" : s.setup === "CONT" && s.trial ? "📢 CONTINUATION (admin only)" : s.setup === "PAT" && s.trial ? `📢 CHART PATTERN ${s.kind.toUpperCase()} (admin only)` : s.trial ? `📢 ${s.kind.toUpperCase()} (admin only)` : s.nine ? "🕘 9:59 AM SETUP" : s.news === "pre" ? "📰 NEWS SIGNAL" : s.news === "recovery" ? "🔁 RECOVERY SETUP (after news spike)" : kindOf(s.kind).fresh + (setupOf(s) ? " · " + setupOf(s).replace("&amp;", "&") : "") + (BETA.length && s.beta ? " 🧪 BETA" : "");
+      const title = s.kind === "SOP" ? `📢 PR SOP ${s.wait ? "· WAIT (EA waits)" : "· ENTRY NOW"}` : s.test ? "🧪 EA TEST (not a real setup)" : s.setup === "SNR" && s.trial ? `📢 SNR BREAKOUT ${(swingType(s)?.[0] ?? s.kind).toUpperCase()} (admin only)` : s.setup === "REJ" && s.trial ? `📢 SNR REJECTION ${(swingType(s)?.[0] ?? s.kind).toUpperCase()} (admin only)` : s.news === "ai" ? "📰 AI NEWS SIGNAL (admin only)" : s.news === "after" ? "📰 NEWS BREAKOUT (admin only)" : s.nine && s.trial ? "📢 9:59 AM SETUP (admin only)" : s.setup === "BRK8" ? "📢 8 AM BREAK + RETEST (admin only)" : s.setup === "KING" ? "📢 ZONE KING (admin only)" : s.setup === "MOM" && s.trial ? `📢 ${isFx(s.sym) ? s.sym : s.sym.slice(0, 3)} MOMENTUM ${s.kind.toUpperCase()} (admin only)` : s.setup === "STR" && s.trial ? "📢 STRONG SWING (admin only)" : s.setup === "QM" && s.trial ? "📢 QM REVERSAL (admin only)" : s.setup === "CONT" && s.trial ? "📢 CONTINUATION (admin only)" : s.setup === "PAT" && s.trial ? `📢 CHART PATTERN ${s.kind.toUpperCase()} (admin only)` : s.trial ? `📢 ${s.kind.toUpperCase()} (admin only)` : s.nine ? "🕘 9:59 AM SETUP" : s.news === "pre" ? "📰 NEWS SIGNAL" : s.news === "recovery" ? "🔁 RECOVERY SETUP (after news spike)" : kindOf(s.kind).fresh + (setupOf(s) ? " · " + setupOf(s).replace("&amp;", "&") : "") + (BETA.length && s.beta ? " 🧪 BETA" : "");
       for (const c of chats) { await sendLive(c, sig, title); await new Promise((r) => setTimeout(r, 60)); }
       await sendChart(chats, sig).catch((e) => console.error("signal chart failed", e));
       return;
@@ -4467,6 +4530,7 @@ async function onDbEvent(ev) {
     if (EIGHT_ON) await eightSetup().catch((e) => console.error("8 AM break setup failed", e));
     await newsAlert().catch((e) => console.error("news alert failed", e));
     await btcScan().catch((e) => console.error("BTC scan failed", e));
+    await fxScan().catch((e) => console.error("forex scan failed", e));
     return newsForecast().catch((e) => console.error("news forecast failed", e)); // last: the AI can take 2 minutes
   }
   if (ev.event === "scan") {
