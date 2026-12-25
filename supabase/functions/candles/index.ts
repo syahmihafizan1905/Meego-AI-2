@@ -15,6 +15,16 @@ const json = (body: unknown, status = 200) =>
 const TTL: Record<string, number> = { "1min": 180, "15min": 300, "1h": 900, "1day": 21600, "1week": 21600 }; // 1day / 1week: chart patterns on D1 and W1
 const SIZE: Record<string, number> = { "1min": 2000, "15min": 500, "1h": 2000, "1day": 500, "1week": 400 }; // 1min: 2000 so M12 has 160+ candles for SNR levels
 
+// A copy from before the current H1 / D1 / week candle started still has the one before it unfinished (its close and wicks can change), so it is
+// never reused after that moment. And when the new candle wasn't there yet in the first minutes, ask again instead of keeping that copy.
+const STEP: Record<string, number> = { "1h": 3600000, "1day": 86400000, "1week": 604800000 };
+function outdated(interval: string, fetched: number, last: number, now: number): boolean {
+  const step = STEP[interval];
+  if (!step) return false;
+  const shift = interval === "1week" ? 4 * 86400000 : 0, start = Math.floor((now - shift) / step) * step + shift; // weeks start on Monday
+  return fetched < start || (last < start && fetched < start + 12 * 60000 && now - fetched >= 45000);
+}
+
 function toProvider(sym: string): string | null {
   const s = sym.toUpperCase().replace(/[^A-Z0-9]/g, "");
   const special: Record<string, string> = { US30: "DJI", NAS100: "NDX", SPX500: "SPX", US500: "SPX" };
@@ -48,7 +58,7 @@ Deno.serve(async (req) => {
   const key = `${prov}|${interval}`;
   const { data: cached } = await db.from("price_cache").select("data, fetched_at").eq("key", key).maybeSingle();
   const age = cached ? (Date.now() - new Date(cached.fetched_at).getTime()) / 1000 : Infinity;
-  if (cached && age < TTL[interval]) return json({ ...cached.data, cached: true });
+  if (cached && age < TTL[interval] && !outdated(interval, new Date(cached.fetched_at).getTime(), cached.data?.candles?.at(-1)?.t ?? 0, Date.now())) return json({ ...cached.data, cached: true });
 
   const apiKey = Deno.env.get("TWELVEDATA_API_KEY");
   if (!apiKey) return json({ error: "Server price key is missing." }, 500);

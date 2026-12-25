@@ -4,7 +4,7 @@
 //|  Get your key by sending /ea to the bot.                          |
 //+------------------------------------------------------------------+
 #property copyright "MEEGO AI"
-#property version   "1.40"
+#property version   "1.41"
 #property description "Copies MEEGO AI gold signals into MT5: draws the zone, enters while price is in it, TP1/TP2/TP3,"
 #property description "instant entries only (no limit orders). After TP1 the SL follows the bot: HOLD = entry, PROTECT = +10 pips, TP2 = TP1."
 #property description "Tools > Options > Expert Advisors > Allow WebRequest for the MEEGO URL first."
@@ -174,6 +174,7 @@ bool Wanted(Sig &s)
    if(s.sym != "XAUUSD")       return(false);
    if(s.news == "pre")         return(InpNews);
    if(s.news == "recovery")    return(InpRecovery);
+   if(s.news == "after" || s.news == "ai") return(InpNews);   // 1.41: these followed the Scalping switch before
    if(s.kind == "Scalping")    return(InpScalping);
    if(s.kind == "Intraday")    return(InpIntraday);
    if(s.kind == "Swing")       return(InpSwing);
@@ -243,7 +244,7 @@ int CountOf(string id8, bool pos)
 string SetupName(Sig &s)
   {
    string n = s.setup == "SNR" ? "SNR Breakout" : s.setup == "REJ" ? "SNR Rejection" : s.setup == "QM" ? "QM Reversal" : s.setup == "CONT" ? "Continuation"
-            : s.setup == "PAT" ? "Chart Pattern" : s.setup == "BRK8" ? "8 AM Break" : s.setup == "KING" ? "Zone King" : s.news == "pre" ? "News" : s.news == "recovery" ? "Recovery" : s.news == "after" ? "News Retest" : s.news == "ai" ? "AI News"
+            : s.setup == "PAT" ? "Chart Pattern" : s.setup == "BRK8" ? "8 AM Break" : s.setup == "KING" ? "Zone King" : s.news == "pre" ? "News" : s.news == "recovery" ? "Recovery" : s.news == "after" ? "After News" : s.news == "ai" ? "AI News"
             : s.kind == "SOP" ? "PR SOP" : HasZone(s) ? "S&D" : "";
    return((n != "" ? n + " " : "") + s.kind);
   }
@@ -1130,6 +1131,6 @@ void Poll()
 void Header()
   {
    string lotTxt = InpFixedLot > 0 ? IntegerToString(InpLayers) + " x " + DoubleToString(InpFixedLot, 2) + " lot" : "risk " + DoubleToString(InpRiskPct, 2) + "%";
-   Comment("MEEGO AI EA 1.40 (" + g_sym + ", " + lotTxt + (TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED) ? "" : ", ALGO TRADING IS OFF") + "): " + g_status + TradingText() + (g_admin && InpSendData ? "\nPrices to the bot: " + g_data + (g_fast > 0 ? " - live every " + IntegerToString(g_fast) + " s" : "") : ""));
+   Comment("MEEGO AI EA 1.41 (" + g_sym + ", " + lotTxt + (TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED) ? "" : ", ALGO TRADING IS OFF") + "): " + g_status + TradingText() + (g_admin && InpSendData ? "\nPrices to the bot: " + g_data + (g_fast > 0 ? " - live every " + IntegerToString(g_fast) + " s" : "") : ""));
   }
 //+------------------------------------------------------------------+

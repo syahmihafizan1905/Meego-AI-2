@@ -635,12 +635,13 @@ const MAX_GAP = 3; // $3 = 30 pips: broker and Twelve Data further apart than th
 let GS = { at: 0, src: "TD", rows: {} };
 const srcNow = () => GS.src; // the source of this scan, saved with each signal
 async function feedRow(iv) {
-  if (!(iv in GS.rows)) GS.rows[iv] = (await db.from("price_cache").select("data").eq("key", `${FEED}|XAU/USD|${iv}`).maybeSingle()).data?.data ?? null;
-  return GS.rows[iv];
+  const rows = GS.rows; // GS can be replaced while the database answers
+  if (!(iv in rows)) rows[iv] = (await db.from("price_cache").select("data").eq("key", `${FEED}|XAU/USD|${iv}`).maybeSingle()).data?.data ?? null;
+  return rows[iv];
 }
 // The broker's candles; M15 and H1 are completed from the newer M1 candles, so they are never half an upload behind
 async function feedCandles(iv) {
-  const m1 = ((await feedRow("1min"))?.candles ?? []), at = (await feedRow("1min"))?.at ?? 0, fin = m1.filter((x) => x.t + 60000 <= at); // finished minutes only, like Twelve Data
+  const row = await feedRow("1min"), m1 = row?.candles ?? [], at = row?.at ?? 0, fin = m1.filter((x) => x.t + 60000 <= at); // finished minutes only, like Twelve Data
   if (iv === "1min" || !fin.length) return fin;
   const ms = BTF[iv], from = Math.ceil(fin[0].t / ms) * ms, old = (await feedRow(iv))?.candles ?? [];
   return old.filter((x) => x.t < from).concat(group(fin.filter((x) => x.t >= from), ms / 60000));
@@ -690,7 +691,8 @@ async function tdCandles(sym, interval = "1h") {
   const r = await fetch(`${SB_URL}/functions/v1/${CANDLES_FN}?symbol=${sym}&interval=${interval}`, { headers: { Authorization: `Bearer ${SB_SERVICE}`, apikey: SB_SERVICE } });
   const j = await r.json().catch(() => ({}));
   const list = Array.isArray(j.candles) ? j.candles : [];
-  return /^XAU/.test(sym) && interval !== "1min" ? list.filter((x) => goldOpen(x.t)) : list; // drop weekend / daily-break candles
+  const out = /^XAU/.test(sym) && interval !== "1min" && interval !== "1week" ? list.filter((x) => goldOpen(x.t)) : list; // drop weekend / holiday / daily-break candles
+  return Object.assign(out, { asOf: Number(j.at) || Date.now(), newest: list.at(-1)?.t ?? 0 }); // when these prices were fetched, and their last candle
 }
 // The current price. Candles only include finished minutes, so their last close is 1-2 minutes old (plus up to 3 minutes of cache):
 // on 24 Nov 2026 a SELL went out 50 pips below the market, 3 pips from its stop. Every new signal is checked against this first.
@@ -719,11 +721,35 @@ async function reprice(s, sym) {
   s.entry = live;
   return true;
 }
+// US holidays, New York dates: the minute of the day gold stops (0 = closed all day, from 17:00 the day before). It opens again at 18:00.
+// Checked against two years of JustMarkets candles. Twelve Data sends candles on these days too, they are not real trading.
+const GOLD_HOL = {};
+function goldHolidays(y) {
+  if (GOLD_HOL[y]) return GOLD_HOL[y];
+  const H = {}, day = (m, d) => new Date(Date.UTC(y, m, d)), set = (x, min) => { H[x.getUTCMonth() * 100 + x.getUTCDate()] = min; };
+  const nth = (m, w, n) => day(m, 1 + ((w - day(m, 1).getUTCDay() + 7) % 7) + 7 * (n - 1));
+  const kept = (m, d) => { const w = day(m, d).getUTCDay(); return day(m, d + (w === 0 ? 1 : w === 6 ? -1 : 0)); }; // on a weekend: kept on the Monday / Friday
+  const early = (x) => set(x, x.getUTCDay() === 5 ? 780 : 870); // 13:00 on a Friday, 14:30 on other days
+  early(nth(0, 1, 3)); early(nth(1, 1, 3)); // Martin Luther King Day, Presidents' Day
+  early(day(4, 31 - ((day(4, 31).getUTCDay() + 6) % 7))); early(kept(5, 19)); early(kept(6, 4)); early(nth(8, 1, 1)); // Memorial Day, Juneteenth, 4 July, Labor Day
+  const thanks = nth(10, 4, 4); early(thanks); set(day(10, thanks.getUTCDate() + 1), 885); // Thanksgiving, and 14:45 the day after
+  if (day(11, 25).getUTCDay() > 1 && day(11, 25).getUTCDay() < 6) set(day(11, 24), 825); // Christmas Eve 13:45
+  set(kept(11, 25), 0);
+  const ny = day(0, 1).getUTCDay();
+  if (ny !== 6) set(day(0, ny === 0 ? 2 : 1), 0); // New Year's Day; on a Saturday the Friday before is a normal day
+  const a = y % 19, b = Math.floor(y / 100), c = y % 100, h = (19 * a + b - Math.floor(b / 4) - Math.floor((b - Math.floor((b + 8) / 25) + 1) / 3) + 15) % 30;
+  const l = (32 + 2 * (b % 4) + 2 * Math.floor(c / 4) - h - (c % 4)) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451), e = h + l - 7 * m + 114;
+  set(day(Math.floor(e / 31) - 1, (e % 31) + 1 - 2), 0); // Good Friday
+  return (GOLD_HOL[y] = H);
+}
 // Gold trades Sunday 18:00 to Friday 17:00 New York time, with a break 17:00-18:00 every day
 function goldOpen(t) {
   const y = new Date(t).getUTCFullYear(), sun = (mo, n) => { const d = new Date(Date.UTC(y, mo, 1)); return Date.UTC(y, mo, 1 + ((7 - d.getUTCDay()) % 7) + 7 * (n - 1)); };
   const summer = t >= sun(2, 2) + 7 * 3600000 && t < sun(10, 1) + 6 * 3600000, d = new Date(t - (summer ? 4 : 5) * 3600000), w = d.getUTCDay(), h = d.getUTCHours();
-  return !(w === 6 || h === 17 || (w === 5 && h > 17) || (w === 0 && h < 17));
+  if (w === 6 || h === 17 || (w === 5 && h > 17) || (w === 0 && h < 17)) return false;
+  const hol = (x) => goldHolidays(x.getUTCFullYear())[x.getUTCMonth() * 100 + x.getUTCDate()];
+  if (h > 17) return hol(new Date(d.getTime() + 86400000)) !== 0; // the evening belongs to the next trading day
+  return !(h * 60 + d.getUTCMinutes() >= hol(d));
 }
 // Merge candles into a bigger timeframe (e.g. 1min -> 5min, 1h -> 4h), aligned to clock time
 function group(c, minutes) {
@@ -1137,6 +1163,7 @@ function swingSetup(h1, now, price, used) {
 // Forex/gold trade Sun 22:00 to Fri 21:00 UTC
 function marketOpen(now, sym) {
   if (/BTC|ETH/.test(sym)) return true;
+  if (/^XAU/.test(sym) && !goldOpen(now.getTime())) return false; // the daily break and holidays: members can't enter then
   const day = now.getUTCDay(), h = now.getUTCHours();
   return !(day === 6 || (day === 0 && h < 22) || (day === 5 && h >= 21));
 }
@@ -1153,18 +1180,30 @@ function holdOn(s, bar, h1) {
   const c = h1.filter((x) => x.t + 3600000 <= bar.t + 60000);
   return c.length > 6 && (bar.c - s.tps[0]) * s.dir > 0 && (c.at(-1).c - c.at(-7).c) * s.dir > 0;
 }
+// Starts of the whole quarters of an hour between the given times that have no M1 candle (gold: only while the market is open)
+function missingQuarters(times, gold) {
+  const Q = 900000, out = new Set();
+  for (let i = 1; i < times.length; i++) {
+    const from = Math.ceil((times[i - 1] + (i > 1 ? 60000 : 0)) / Q) * Q; // times[0] is the signal, the others are M1 candles
+    for (let t = from; t + Q <= times[i]; t += Q) if (!gold || goldOpen(t)) out.add(t);
+  }
+  return out;
+}
 // Hit TP / Hit SL / time out for running auto signals
 async function watchSignals(list) {
   const bySym = {};
   for (const s of list) (bySym[s.sym + "|" + (s.src || "TD")] ??= []).push(s);
   for (const sigs of Object.values(bySym)) {
-    const m1 = await candlesOf(sigs[0], "1min");
+    const gold = /^XAU/.test(sigs[0].sym), m1 = (await candlesOf(sigs[0], "1min")).filter((x) => !gold || goldOpen(x.t)); // Twelve Data also sends candles while gold is closed
     if (!m1.length) continue;
     let m15 = null, h1 = null;
     for (const s of sigs) {
       if (s.wait) { await setStatus(s, "cancelled"); continue; } // an old PR SOP signal that was still waiting
       let path = m1.filter((x) => x.t >= s.time);
-      if (m1[0].t > s.time) path = (m15 ??= await candlesOf(s, "15min")).filter((x) => x.t >= s.time);
+      // Quarters without M1 candles (before the oldest one, or while the prices were cut off): M15 there, and only there.
+      // Until 25 Dec 2026 an old signal was followed on M15 alone, with the candle still running: what happened after a TP in that candle was missed.
+      const gaps = missingQuarters([s.time, ...path.map((x) => x.t)], gold);
+      if (gaps.size) path = (m15 ??= await candlesOf(s, "15min")).filter((x) => gaps.has(x.t)).concat(path).sort((x, y) => x.t - y.t);
       let hit = null, filled = s.pending ? null : s.filled || s.time;
       const stage0 = s.tpHit || 0;
       for (const x of path) {
@@ -1211,7 +1250,8 @@ async function watchSignals(list) {
   }
 }
 /* ---------- news: prediction + signal ~2 minutes before 🔴 USD news, and a recovery setup if the spike hits SL ---------- */
-const numOf = (v) => { const n = parseFloat(String(v ?? "").replace(/[%KMBT,]/gi, "")); return Number.isFinite(n) ? n : null; };
+const NUM_UNIT = { K: 1e3, M: 1e6, B: 1e9, T: 1e12 };
+const numOf = (v) => { const t = String(v ?? "").replace(/[%,\s]/g, ""), n = parseFloat(t); return Number.isFinite(n) ? n * (NUM_UNIT[t.slice(-1).toUpperCase()] ?? 1) : null; }; // 980K is less than 1.2M
 const usdInverse = (title) => /unemploy|jobless|claims/i.test(title); // higher number = weaker USD
 // Prediction for the 🔴 events at one time: forecast vs previous decides USD; the H1 chart trend breaks a tie
 function predictNews(evs, h1) {
@@ -2333,7 +2373,7 @@ async function snrScan(sym, G, all, kind) {
   for (const f of ["entry", "sl"]) s[f] = Number(s[f].toFixed(d));
   Object.assign(s, tpPlan(sym, s.dir, s.entry, s.sl, kind === "Swing" ? SWING_TP : kind === "Intraday" ? INTRADAY_TP : TP_PLAN));
   Object.assign(s, rateSetup(G, s, "SNR", kind, kk.bt));
-  await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, ...s, status: "running", auto: true, ...(kind === "Swing" ? SWING_TRIAL : autoTag(kind)), time: Date.now(), src: srcNow(), closedAt: null } });
+  await addSignal(all, { kind, sym, ...s, status: "running", auto: true, ...(kind === "Swing" ? SWING_TRIAL : autoTag(kind)), time: Date.now(), src: srcNow(), closedAt: null });
 }
 /* ---------- SNR rejection / bounce (gold), admin-only trial ---------- */
 // Admin, 3 Dec 2026: "price reject resistance -> cari sell, reject support -> cari buy", on every timeframe on its own.
@@ -2420,7 +2460,7 @@ async function rejScan(sym, G, all, kind) {
   for (const f of ["entry", "sl"]) s[f] = Number(s[f].toFixed(d));
   Object.assign(s, tpPlan(sym, s.dir, s.entry, s.sl, kind === "Swing" ? SWING_TP : kind === "Intraday" ? INTRADAY_TP : TP_PLAN));
   Object.assign(s, rateSetup(G, s, "REJ", kind, kk.bt));
-  await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, ...s, status: "running", auto: true, ...(kind === "Swing" ? SWING_TRIAL : autoTag(kind)), time: Date.now(), src: srcNow(), closedAt: null } });
+  await addSignal(all, { kind, sym, ...s, status: "running", auto: true, ...(kind === "Swing" ? SWING_TRIAL : autoTag(kind)), time: Date.now(), src: srcNow(), closedAt: null });
 }
 /* ---------- Strong Swing, continuation (gold W1 -> D1 -> H4), admin-only trial ---------- */
 // Admin, 25 Dec 2026: the "Strong Swing" (800-1,500 pips) of his four Swing types, entry type B. It replaced the Swing SNR setups.
@@ -2749,6 +2789,12 @@ async function savedCandles(sym, interval) {
   if (!Array.isArray(list) || Date.now() - new Date(data.fetched_at).getTime() > 20 * 60000) return candles(sym, interval);
   return /^XAU/.test(sym) ? list.filter((x) => goldOpen(x.t)) : list;
 }
+// Saves a new signal and lets the setups that are checked after it in this scan know about it (a trial signal never holds back a member's one)
+async function addSignal(all, data) {
+  const { error } = (await db.from("signals").insert({ id: crypto.randomUUID(), data })) ?? {};
+  if (error) console.error("signal not saved", error);
+  else if (!data.trial) all.push(data);
+}
 async function autoScan() {
   const cfg = await settings();
   if (cfg.auto_scan === "off") return;
@@ -2804,7 +2850,7 @@ async function autoScan() {
       for (const k of ["entry", "sl"]) s[k] = Number(s[k].toFixed(digits(sym)));
       Object.assign(s, tpPlan(sym, s.dir, s.entry, s.sl, own && kind === "Swing" ? SWING_TP : snd && kind === "Intraday" ? INTRADAY_TP : TP_PLAN));
       if (snd && s.zt) Object.assign(s, rateSetup(sndG, s, "SND", kind, s.zt));
-      await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, ...s, status: "running", auto: true, ...autoTag(kind), time: Date.now(), src: srcNow(), closedAt: null } });
+      await addSignal(all, { kind, sym, ...s, status: "running", auto: true, ...autoTag(kind), time: Date.now(), src: srcNow(), closedAt: null });
     }
     if (snd) for (const kind of [...(SWING_ON ? ["Swing"] : []), "Scalping", "Intraday"]) await snrScan(sym, sndG, all, kind).catch((e) => console.error("SNR breakout failed", kind, e));
     if (snd) for (const kind of [...(SWING_ON ? ["Swing"] : []), "Scalping", "Intraday"]) await rejScan(sym, sndG, all, kind).catch((e) => console.error("SNR rejection failed", kind, e));
@@ -2831,7 +2877,7 @@ function parseJSON(t) {
 }
 // Entry zone of a chart scan: the AI's own zone when it makes sense, else 30% of the way from entry towards the SL
 function scanZone(r, dir, sym) {
-  let lo = Number(r.zone_low), hi = Number(r.zone_high);
+  let lo = Number(r.zone_low) || NaN, hi = Number(r.zone_high) || NaN; // null is not 0
   if (lo > hi) [lo, hi] = [hi, lo];
   const e = Number(r.entry), sl = Number(r.sl);
   if (!(Number.isFinite(lo) && Number.isFinite(hi) && lo <= e && e <= hi && (dir > 0 ? lo > sl : hi < sl))) {
@@ -2847,7 +2893,7 @@ async function scanPhoto(chatId, a, msg) {
     if ((use?.count ?? 0) >= DAILY_LIMIT) return send(chatId, `You've used today's ${DAILY_LIMIT} AI scans. Try again tomorrow.`);
     await db.from("tg_ai_usage").upsert({ chat_id: chatId, day: today(), count: (use?.count ?? 0) + 1 });
   }
-  const pairHint = (String(msg.caption ?? "").toUpperCase().match(/[A-Z]{6}|US30|NAS100/) ?? [""])[0];
+  const pairHint = (String(msg.caption ?? "").toUpperCase().match(/\b(?:XAU|XAG|BTC|ETH|EUR|GBP|USD|AUD|NZD|CAD|CHF|JPY)[A-Z]{3}\b|US30|NAS100/) ?? [""])[0];
   await send(chatId, "🔍 Reading your chart… this takes about 20–60 seconds.");
   const photo = msg.photo[msg.photo.length - 1];
   const f = await tg("getFile", { file_id: photo.file_id });
@@ -2885,7 +2931,8 @@ If the image is not a price chart, reply {"pair":null,"direction":"WAIT","confid
   const d = String(r.direction || "WAIT").toUpperCase();
   const first = String(r.pair || "").toUpperCase().split(/[\s(,;:·|-]+/).map((w) => w.replace(/[^A-Z0-9]/g, "")).find((w) => w.length >= 3) || "";
   const sym = (first && first.length <= 10 ? first : pairHint) || "PAIR";
-  const ok = (d === "BUY" || d === "SELL") && [r.entry, r.sl, r.tp].every((v) => Number.isFinite(Number(v))) &&
+  for (const k of ["entry", "sl", "tp"]) r[k] = Number(r[k]) > 0 ? Number(r[k]) : null; // a missing price is not 0
+  const ok = (d === "BUY" || d === "SELL") && r.entry && r.sl && r.tp &&
     (d === "BUY" ? r.tp > r.entry && r.sl < r.entry : r.tp < r.entry && r.sl > r.entry);
   const lines = [`🤖 <b>AI CHART SCAN</b>${r.timeframe ? ` · ${esc(r.timeframe)}` : ""}`];
   if (ok) {
@@ -3096,8 +3143,8 @@ async function handleReceipt(chatId, a, msg, step) {
     ? { type: "document", source: { type: "base64", media_type: "application/pdf", data: toBase64(bytes) } }
     : { type: "image", source: { type: "base64", media_type: media, data: toBase64(bytes) } };
   const prompt = `This should be a Malaysian bank transfer / DuitNow receipt. Read it carefully and reply with ONLY one JSON object:
-{"is_receipt":true|false,"successful":true|false|null,"recipient_name":"text or null","recipient_account":"exactly as shown, keep any * masking, or null","amount":number|null,"date_time":"YYYY-MM-DDTHH:MM in the receipt's local time, or null","reference":"transaction/reference ID or null","bank":"text or null"}
-recipient = the person/account the money was SENT TO (not the sender). If it is not a payment receipt, set is_receipt false.`;
+{"is_receipt":true|false,"is_chart":true|false,"successful":true|false|null,"recipient_name":"text or null","recipient_account":"exactly as shown, keep any * masking, or null","amount":number|null,"date_time":"YYYY-MM-DDTHH:MM in the receipt's local time, or null","reference":"transaction/reference ID or null","bank":"text or null"}
+recipient = the person/account the money was SENT TO (not the sender). If it is not a payment receipt, set is_receipt false. is_chart = the picture is a trading price chart.`;
   let r = null;
   try {
     const content = [block, { type: "text", text: prompt }];
@@ -3107,6 +3154,7 @@ recipient = the person/account the money was SENT TO (not the sender). If it is 
       : await anthropic.messages.create({ model: MODEL, max_tokens: 4000, messages: [{ role: "user", content }] });
     r = parseJSON(res.content.filter((b) => b.type === "text").map((b) => b.text).join(""));
   } catch (e) { console.error("receipt check failed", e); }
+  if (r?.is_receipt === false && r.is_chart === true && kind === "photo" && (a.admin || a.tier)) return scanPhoto(chatId, a, msg); // a member who tapped Renew can still scan charts
   if (r && r.is_receipt === false) return send(chatId, "This doesn't look like a bank transfer receipt. Please send a clear screenshot of the receipt.");
   const ref = r?.reference ? String(r.reference).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 80) || null : null;
   const { data: used } = await db.from("tg_payments").select("id").neq("id", pay.id).in("status", ["review", "approved"]).or(ref ? `file_unique_id.eq.${uniq},ref.eq.${ref.replace(/[^A-Za-z0-9_-]/g, "")}` : `file_unique_id.eq.${uniq}`).limit(1);
@@ -4212,7 +4260,11 @@ async function patternSignal(all, c, q, tf, G) {
 // D1 and W1 from Twelve Data (2000 H1 candles only make ~87 daily ones); finished candles only
 async function patternBig() {
   const out = {}, now = Date.now();
-  for (const [tf, iv] of [[1440, "1day"], [10080, "1week"]]) out[tf] = (await tdCandles("XAUUSD", iv).catch(() => [])).filter((x) => x.t + tf * 60000 <= now).slice(-400);
+  for (const [tf, iv] of [[1440, "1day"], [10080, "1week"]]) {
+    // the answer can be hours old: a candle that was still running when it was fetched is not finished, even when its time is up now
+    const c = await tdCandles("XAUUSD", iv).catch(() => []), asOf = Math.min(now, c.asOf ?? now), newest = c.newest ?? Infinity;
+    out[tf] = c.filter((x) => { const end = x.t + tf * 60000; return end <= asOf && (x.t < newest || end + 120000 <= asOf); }).slice(-400);
+  }
   return out;
 }
 async function sendPattern(chats, c, q, tf, G, sent) {
