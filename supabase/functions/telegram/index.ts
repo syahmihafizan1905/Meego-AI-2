@@ -145,7 +145,7 @@ function entryZone(s) {
 }
 // Risk management reminder for customers (admin, 3 Dec 2026: replaces the "Lot for 1% risk" table)
 function lotGuide(s) {
-  return `🛡 <b>Trade smart, protect your capital.</b> Always manage your risk: use a lot size you can afford to lose, always set a stop loss, and never chase or overtrade.`;
+  return `🛡 <b>Trade smart, protect your capital.</b> Always manage your risk: use a lot size you can afford to lose, always set a stop loss, and never chase or overtrade.\n🚫 <b>Never go full margin.</b> One bad trade can wipe out your whole account. Trade small, stay in the game.`;
 }
 /* ---------- AI Confidence, Quality Setup and Expected Move (admin, 24 Dec 2026) ---------- */
 // All three come from the backtest (MT5 gold, up to 12 months for M3-H1, longer for H4 and up, 1402 trades of every setup, 3 pips spread), not from a guess:
@@ -4184,7 +4184,7 @@ function patternCaption(c, q, tf, G, sent) {
   if (!plan) return patternText(q, tf, sent ? "📡 The signal with Entry, TP and SL is in the next message." : "");
   if (!plan.s) return patternText(q, tf, `No setup: the stop is ${plan.risk} pips (allowed ${plan.k.min}-${plan.k.max}).`);
   const s = plan.s, state = q.retest ? "✅✅ RETEST CONFIRMED" : "✅ CONFIRMED";
-  const body = signalText(s, `📐 ${q.name} · ${MTF(tf)} · ${s.kind.toUpperCase()}`).split("\n").filter((x) => !/^📐 Pattern:|Trade smart/.test(x)).join("\n").replace(/\n{3,}/g, "\n\n");
+  const body = signalText(s, `📐 ${q.name} · ${MTF(tf)} · ${s.kind.toUpperCase()}`).split("\n").filter((x) => !/^📐 Pattern:|Trade smart|Never go full margin/.test(x)).join("\n").replace(/\n{3,}/g, "\n\n");
   return body.replace(" · INSTANT ENTRY", "").replace("\n\nEntry:", `\n${state}\n\nEntry:`).replace("\n\n" + DISCLAIMER, `\n📍 Pattern target: <code>${px(q.target, "XAUUSD")}</code>\n\n<i>Levels from the confirmation candle. Not tracked as a live signal.</i>`);
 }
 // BUY / SELL when a pattern is confirmed (see PAT_SIG); the latest finished candle must be the confirmation candle.
