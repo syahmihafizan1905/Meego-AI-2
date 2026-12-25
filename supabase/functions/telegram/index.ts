@@ -2125,6 +2125,17 @@ async function sndReady(kind, G, price, used, sym) {
 // MT5 gold, about 12 months, 3 pips spread, old -> model: M15/M5 100 trades 47% +1742 pips -> 50 trades 54% +1985; H1/M15 13 -421 -> 7 -593;
 // H4/M15 4 +581 -> 8 trades 50% +85; D1/H1 none. Limit entry at the FVG / order block and liquidity as a must were worse, not used.
 const KXS = { Intraday: [{ st: 240, zt: 60, ct: 60, lt: 15, late: 1, imp: 1.5 }, { st: 60, zt: 15, ct: 15, lt: 5, late: 1, imp: 1.5 }], Swing: [{ st: 1440, zt: 1440, ct: 1440, lt: 60, late: 1, imp: 1.5 }, { st: 1440, zt: 240, ct: 240, lt: 15, late: 1, imp: 1.5 }] };
+// Only with the H1 trend (admin, 25 Dec 2026: "repair setup tu supaya kurang rugi"): price beyond the H1 EMA 50 and the EMA moving the same way.
+// Every setup replayed on JustMarkets gold: trades against the H1 trend were the main loss (364 trades -63R before Jul 2025, with it +42R).
+// Used only where it also held on newer data it was not chosen on (before -> with the rule, older data | newer data):
+//   S&D Intraday M15 +5.0R -> +14.8R | +7.2R -> +11.0R, Chart Pattern M15 -21.3R -> +5.6R | -5.1R -> +10.1R.
+// NOT used on SNR / rejection Scalping and QM: better on the older half, worse on the newer one.
+function withH1(G, dir) {
+  const c = G(60) || [], n = c.length - 1;
+  if (n < 59) return false;
+  const e = ema(c.map((x) => x.c), 50);
+  return (c[n].c - e[n]) * dir > 0 && (e[n] - e[n - 5]) * dir > 0;
+}
 function sndSetup(kind, G, price, used) {
   for (const kk of KXS[kind] || [{}]) {
     const r = sndOne(kind, G, used, kk);
@@ -2140,6 +2151,7 @@ function sndOne(kind, G, used, kk) {
   // 3+ since 3 Dec 2026 (each timeframe on its own): Intraday H1|M15 6 months 2+ = 98 trades -149 pips, 3+ = 81 trades TP1 48% +1449 pips.
   // Swing 3+: 14 trades +1307 vs 19 trades +2512 without, not applied.
   if (!kk.lt && kind === "Intraday" && (s.opt || []).length < 3) return null;
+  if (kind === "Intraday" && !withH1(G, s.dir)) return null;
   const tf = (x) => (x >= 1440 ? "D1" : x >= 240 ? "H4" : x >= 60 ? "H1" : "M" + x), k = { ...KX[kind], ...kk };
   return { dir: s.dir, entry: s.entry, sl: s.sl, zkey: s.key, zone: [Number(s.z.bot.toFixed(2)), Number(s.z.top.toFixed(2))], order: "instant", zt: k.zt, ...(kind === "Swing" ? { life: k.life } : {}),
     zq: zoneGrade(s.z), ...(s.mss ? { mss: { v: Number(s.mss.v.toFixed(2)), t: s.mss.t, tf: tf(k.lt) } } : {}),
@@ -4213,6 +4225,7 @@ async function patternSignal(all, c, q, tf, G) {
   const s = { dir: d, entry: c[n].c, sl: d > 0 ? Math.min(...last.map((x) => x.l)) - 0.3 * A : Math.max(...last.map((x) => x.h)) + 0.3 * A };
   const kind = patKind(tf, Math.abs(s.entry - s.sl) / pip("XAUUSD")), k = { ...PAT_K[kind], ...(PAT_K[tf] || {}) };
   if (!PAT_SIG[kind] || (kind === "Swing" && !SWING_ON)) return null;
+  if (tf === 15 && !withH1(G, d)) return null;
   const zkey = "P" + tf + "|" + q.key, mine = all.filter((x) => x.setup === "PAT" && x.kind === kind && !x.test);
   if (all.some((x) => x.zkey === zkey) || mine.some((x) => x.status === "running")) return null;
   if (Date.now() - Math.max(0, ...mine.map((x) => x.closedAt || x.time)) < k.cool * 3600000) return null;
