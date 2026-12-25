@@ -1601,7 +1601,7 @@ function fcBreak(c) { // the newest close beyond a swing: BOS = with the structu
 function fcChart(h1, m15) { // closed candles only
   if (h1.length < 120 || m15.length < 60) return null;
   const price = m15.at(-1).c, h4 = group(h1, 240), st = smStruct(h4), a = atr(h1), a4 = atr(h4), pv = pivots(h4.slice(-90), 2);
-  const near = (d) => smZones(h1, d).filter((z) => (d > 0 ? price >= z.bot && price <= z.top + 0.5 * a : price <= z.top && price >= z.bot - 0.5 * a)).sort((x, y) => y.imp - x.imp)[0];
+  const near = (d) => smZones(h1, d, false).filter((z) => (d > 0 ? price >= z.bot && price <= z.top + 0.5 * a : price <= z.top && price >= z.bot - 0.5 * a)).sort((x, y) => y.imp - x.imp)[0];
   const dz = near(1), sz = near(-1), zone = dz && sz ? 0 : dz ? 1 : sz ? -1 : 0, br = fcBreak(m15), rej = [1, -1].filter((d) => rejectionCandle(m15, d)), sw = [1, -1].filter((d) => sweep(h1, d)), qm = qmSetups(h1).at(-1);
   return { price, h4: st?.dir ?? tfTrend(h4) ?? 0, zone, z: zone > 0 ? dz : zone < 0 ? sz : null, m15: br?.dir ?? 0, br, rej: rej.length === 1 ? rej[0] : 0, sweep: sw.length === 1 ? sw[0] : 0, qm: qm?.dir ?? 0,
     sup: pv.lo.map((q) => q.v).filter((v) => v < price - 0.1 * a4).sort((x, y) => y - x)[0], res: pv.hi.map((q) => q.v).filter((v) => v > price + 0.1 * a4).sort((x, y) => x - y)[0] };
@@ -1913,7 +1913,7 @@ function smStruct(c) {
   if (H[1].v < H[0].v && L[1].v < L[0].v && cl < H[1].v) return { dir: -1, H: H.map(pt), L: L.map(pt) };
   return null;
 }
-function smZones(c, dir) {
+function smZones(c, dir, whole = true) {
   const a = atr(c), n = c.length, out = [];
   for (let i = n - 3; i >= Math.max(20, n - SM.age); i--) {
     const b = c[i];
@@ -1935,7 +1935,9 @@ function smZones(c, dir) {
     // imp = how hard price left the base (best close within 5 candles, in ATR); liqO = the base took out an earlier swing (liquidity grab) and closed back
     const imp = Math.max(...c.slice(i + 1, Math.min(n, i + 6)).map((x) => (x.c - b.c) * dir)) / a, ext0 = dir > 0 ? Math.min(...c.slice(Math.max(0, i - 2), i + 1).map((x) => x.l)) : Math.max(...c.slice(Math.max(0, i - 2), i + 1).map((x) => x.h));
     const liqO = (dir > 0 ? p.lo : p.hi).some((q) => q.i < pre.length - 3 && (q.v - ext0) * dir > 0 && (q.v - ext0) * dir < 1.5 * a && (b.c - q.v) * dir > 0);
-    const bot = b.l, top = b.h, aft = c.slice(k + 1);
+    // the zone covers the whole base (admin, 25 Dec 2026): its far edge is the furthest wick from the base candle until price left. One candle alone
+    // cut the far edge in 20 of 54 S&D M15 trades (median 13 pips). Same 54 signals + 1 in the backtest: +25.8R -> +26.5R, Swing unchanged.
+    const seg = whole ? c.slice(i, k + 1) : [b], bot = dir > 0 ? Math.min(...seg.map((x) => x.l)) : b.l, top = dir > 0 ? b.h : Math.max(...seg.map((x) => x.h)), aft = c.slice(k + 1);
     if (top - bot < 0.05 * a) continue; // a flat candle is not a zone
     if (aft.some((x) => (dir > 0 ? x.c < bot : x.c > top))) continue;
     const f = aft.findIndex((x) => (dir > 0 ? x.l <= top : x.h >= bot));
