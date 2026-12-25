@@ -1913,6 +1913,18 @@ function smStruct(c) {
   if (H[1].v < H[0].v && L[1].v < L[0].v && cl < H[1].v) return { dir: -1, H: H.map(pt), L: L.map(pt) };
   return null;
 }
+// The base of a zone: the small candles around the base candle i, from the first of them until price left (candle k).
+// from = the first one, nb = how many before the move, far = the furthest wick of them all (the zone's far edge)
+function zoneBase(c, i, k, dir, a) {
+  let lo = c[i].l, hi = c[i].h, nb = 1, from = i;
+  for (let j = i - 1; j >= Math.max(0, i - 12); j--) {
+    const x = c[j], m = (x.o + x.c) / 2;
+    if (Math.abs(x.c - x.o) > SM.base * a || m < lo - 0.25 * a || m > hi + 0.25 * a || Math.max(hi, x.h) - Math.min(lo, x.l) > 2.5 * a) break;
+    lo = Math.min(lo, x.l); hi = Math.max(hi, x.h); nb++; from = j;
+  }
+  const seg = c.slice(from, k + 1);
+  return { lo, hi, nb, t0: c[from].t, far: dir > 0 ? Math.min(...seg.map((x) => x.l)) : Math.max(...seg.map((x) => x.h)) };
+}
 function smZones(c, dir, whole = true) {
   const a = atr(c), n = c.length, out = [];
   for (let i = n - 3; i >= Math.max(20, n - SM.age); i--) {
@@ -1935,21 +1947,16 @@ function smZones(c, dir, whole = true) {
     // imp = how hard price left the base (best close within 5 candles, in ATR); liqO = the base took out an earlier swing (liquidity grab) and closed back
     const imp = Math.max(...c.slice(i + 1, Math.min(n, i + 6)).map((x) => (x.c - b.c) * dir)) / a, ext0 = dir > 0 ? Math.min(...c.slice(Math.max(0, i - 2), i + 1).map((x) => x.l)) : Math.max(...c.slice(Math.max(0, i - 2), i + 1).map((x) => x.h));
     const liqO = (dir > 0 ? p.lo : p.hi).some((q) => q.i < pre.length - 3 && (q.v - ext0) * dir > 0 && (q.v - ext0) * dir < 1.5 * a && (b.c - q.v) * dir > 0);
-    // the zone covers the whole base (admin, 25 Dec 2026): its far edge is the furthest wick from the base candle until price left. One candle alone
-    // cut the far edge in 20 of 54 S&D M15 trades (median 13 pips). Same 54 signals + 1 in the backtest: +25.8R -> +26.5R, Swing unchanged.
-    const seg = whole ? c.slice(i, k + 1) : [b], bot = dir > 0 ? Math.min(...seg.map((x) => x.l)) : b.l, top = dir > 0 ? b.h : Math.max(...seg.map((x) => x.h)), aft = c.slice(k + 1);
+    // the zone covers the whole base (admin, 25 Dec 2026, "ikut macam dia tanda zone"): it starts at the first base candle and its far edge is the furthest wick
+    // until price left. One candle alone cut the far edge. S&D M15: the same 54 signals + 3, +25.8R -> +28.2R; Swing: the same signals + 1. The near edge stays
+    // the base candle's: moving it too gave 87 signals with a lower average (+0.48R -> +0.31R).
+    const bs = zoneBase(c, i, k, dir, a), bot = dir > 0 && whole ? bs.far : b.l, top = dir < 0 && whole ? bs.far : b.h, aft = c.slice(k + 1);
     if (top - bot < 0.05 * a) continue; // a flat candle is not a zone
     if (aft.some((x) => (dir > 0 ? x.c < bot : x.c > top))) continue;
     const f = aft.findIndex((x) => (dir > 0 ? x.l <= top : x.h >= bot));
-    // the base: how many candles price spent there before it left (nb), and the range of the whole base (lo - hi)
-    let lo = b.l, hi = b.h, nb = 1;
-    for (let j = i - 1; j >= Math.max(0, i - 12); j--) {
-      const x = c[j], m = (x.o + x.c) / 2;
-      if (Math.abs(x.c - x.o) > SM.base * a || m < lo - 0.25 * a || m > hi + 0.25 * a || Math.max(hi, x.h) - Math.min(lo, x.l) > 2.5 * a) break;
-      lo = Math.min(lo, x.l); hi = Math.max(hi, x.h); nb++;
-    }
+    let nb = bs.nb; // how many candles price spent in the base before it left
     for (let j = i + 1; j < k; j++) { if ((c[j].c - (dir > 0 ? top : bot)) * dir > 0) break; nb++; }
-    out.push({ nb, lo, hi, t: b.t, kt: c[k].t, bot, top, f: f < 0 ? null : aft[f].t, fage: f < 0 ? 0 : aft.length - f, bos: lv, brk, fvg, same, imp, liqO });
+    out.push({ nb, lo: bs.lo, hi: bs.hi, t: b.t, t0: bs.t0, kt: c[k].t, bot, top, f: f < 0 ? null : aft[f].t, fage: f < 0 ? 0 : aft.length - f, bos: lv, brk, fvg, same, imp, liqO });
   }
   return out;
 }
@@ -2155,7 +2162,7 @@ function sndOne(kind, G, used, kk) {
   if (!kk.lt && kind === "Intraday" && (s.opt || []).length < 3) return null;
   if (kind === "Intraday" && !withH1(G, s.dir)) return null;
   const tf = (x) => (x >= 1440 ? "D1" : x >= 240 ? "H4" : x >= 60 ? "H1" : "M" + x), k = { ...KX[kind], ...kk };
-  return { dir: s.dir, entry: s.entry, sl: s.sl, zkey: s.key, zone: [Number(s.z.bot.toFixed(2)), Number(s.z.top.toFixed(2))], order: "instant", zt: k.zt, ...(kind === "Swing" ? { life: k.life } : {}),
+  return { dir: s.dir, entry: s.entry, sl: s.sl, zkey: s.key, zf: s.z.t0, zone: [Number(s.z.bot.toFixed(2)), Number(s.z.top.toFixed(2))], order: "instant", zt: k.zt, ...(kind === "Swing" ? { life: k.life } : {}),
     zq: zoneGrade(s.z), ...(s.mss ? { mss: { v: Number(s.mss.v.toFixed(2)), t: s.mss.t, tf: tf(k.lt) } } : {}),
     note: `🤖 MEEGO AI · ${s.dir > 0 ? "Demand" : "Supply"} zone ${tf(k.zt)} ${s.z.bot.toFixed(2)} - ${s.z.top.toFixed(2)} · ${s.opt.map((x) => (x === "MSS" ? "MSS " + tf(k.lt) : x)).join(" + ")} · ${zoneQuality(s)}` };
 }
@@ -2189,7 +2196,7 @@ function touchSetup(zones, live) {
   }).sort((x, y) => y.imp - x.imp)[0];
   if (!hit) return null;
   const { dir, z, sl, imp } = hit, opt = [z.bos && "BOS", z.fvg && "FVG", z.same >= SM.snr && "SNR"].filter(Boolean);
-  return { dir, entry: live, sl, zkey: "Z" + z.t + dir, zone: [Number(z.bot.toFixed(2)), Number(z.top.toFixed(2))], order: "instant",
+  return { dir, entry: live, sl, zkey: "Z" + z.t + dir, zf: z.t0, zone: [Number(z.bot.toFixed(2)), Number(z.top.toFixed(2))], order: "instant",
     note: `🤖 MEEGO AI · ${dir > 0 ? "Demand" : "Supply"} zone M15 ${z.bot.toFixed(2)} - ${z.top.toFixed(2)}${opt.length ? " · " + opt.join(" + ") : ""}` };
 }
 async function scalpTouch(sym, G, price, used) {
@@ -2609,7 +2616,7 @@ function kingZones(Z) {
       if (!Z.slice(b + 1, Math.min(i + 1, b + 8)).some((x) => (x.c - sw) * dir > 0)) continue; // the move broke structure
       const lo = base.l, hi = base.h;
       if (Z.slice(k + 1).some((x) => (dir > 0 ? x.l <= hi : x.h >= lo))) continue; // fresh
-      out.push({ dir, lo, hi, t: base.t, a });
+      out.push({ dir, lo, hi, t: base.t, a, b, k });
     }
   }
   return out;
@@ -2751,7 +2758,7 @@ async function mapSave(sym, G) {
     const c = G(tf); if (!c || c.length < 60) continue;
     const a = atr(c);
     for (const dir of [1, -1]) {
-      const z = kingZones(c).filter((q) => q.dir === dir).map((q) => ({ bot: q.lo, top: q.hi, t: q.t, f: null })).filter((q) => (dir > 0 ? q.top < price : q.bot > price) && Math.abs((dir > 0 ? q.top : q.bot) - price) <= MAP.far * a)
+      const z = kingZones(c).filter((q) => q.dir === dir).map((q) => { const w = zoneBase(c, q.b, q.k, dir, q.a); return { bot: dir > 0 ? w.far : q.lo, top: dir > 0 ? q.hi : w.far, t: w.t0, f: null }; }).filter((q) => (dir > 0 ? q.top < price : q.bot > price) && Math.abs((dir > 0 ? q.top : q.bot) - price) <= MAP.far * a)
         .sort((x, y) => Math.abs((dir > 0 ? x.top : x.bot) - price) - Math.abs((dir > 0 ? y.top : y.bot) - price))
         .reduce((out, q) => (out.length < MAP.each && !out.some((o) => q.bot <= o.top && q.top >= o.bot) ? [...out, q] : out), []); // overlapping zones: keep the nearest
       for (const q of z) zones.push([tf, dir, r(q.bot), r(q.top), q.t, q.f ? 1 : 0]);
@@ -3330,7 +3337,7 @@ async function eaFeed(key, q) {
   const n = (v) => (Number.isFinite(Number(v)) ? String(Number(v)) : "0");
   const rows = (data ?? []).map((r) => ({ id: r.id, ...r.data })).filter((x) => x && x.sym && (x.status === "running" || (x.closedAt || x.time) >= since) && canSeeSignal(a, x) && isGold(x.sym)); // the EA trades gold only
   const lines = rows.map((x) => ["S", x.id, x.kind, x.news || "", x.sym, x.dir, x.order || "instant", x.status, x.pending ? 1 : 0, n(x.entry), n(x.sl0 ?? x.sl),
-    ...(x.tps ? x.tps.map(n) : [n(x.tp), "0", "0"]), x.tpHit || 0, n(x.sl), Math.round(x.time || 0), x.expire ?? LIMIT.expire, Math.round(x.filled || 0), n(x.zone?.[0]), n(x.zone?.[1]), n(x.life ?? AUTO[x.kind]?.life), x.wait ? 0 : 1, x.setup || "", n(x.level ?? (x.setup === "SNR" && x.zone ? (x.zone[0] + x.zone[1]) / 2 : 0)), Math.round(x.bt || 0), Math.round(x.lvFrom || 0)].join("|"));
+    ...(x.tps ? x.tps.map(n) : [n(x.tp), "0", "0"]), x.tpHit || 0, n(x.sl), Math.round(x.time || 0), x.expire ?? LIMIT.expire, Math.round(x.filled || 0), n(x.zone?.[0]), n(x.zone?.[1]), n(x.life ?? AUTO[x.kind]?.life), x.wait ? 0 : 1, x.setup || "", n(x.level ?? (x.setup === "SNR" && x.zone ? (x.zone[0] + x.zone[1]) / 2 : 0)), Math.round(x.bt || 0), Math.round(x.lvFrom || x.zf || 0)].join("|"));
   if (feed && q.get("f") === "1") { // is a message with a running gold signal on someone's screen? Then the EA may send its price every few seconds
     const run = rows.filter((x) => x.sym === "XAUUSD" && x.status === "running").map((x) => x.id);
     const { data: lv } = run.length ? await db.from("tg_live").select("signal_id").in("signal_id", run).limit(1) : { data: [] };
@@ -3646,7 +3653,7 @@ async function cmdAdmin(chatId, a, text) {
     if (!zq) return send(chatId, `No unbroken ${dir > 0 ? "demand" : "supply"} zone on ${tf === "1h" ? "H1" : "M15"} right now. Try ${dir > 0 ? "sell" : "buy"} or another type.`);
     const inZone = live >= zq.bot && live <= zq.top, useLimit = limit || !inZone, edge = dir > 0 ? zq.top : zq.bot;
     const e = useLimit ? edge : live, entry = r2(e), sl = r2((dir > 0 ? zq.bot : zq.top) - dir * 0.25 * a), z = [r2(zq.bot), r2(zq.top)], zkey = "Z" + zq.t + dir;
-    const { error } = await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym: "XAUUSD", dir, entry, sl, ...tpPlan("XAUUSD", dir, entry, sl, kind === "Swing" ? SWING_TP : kind === "Intraday" ? INTRADAY_TP : TP_PLAN), zone: z, zkey,
+    const { error } = await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym: "XAUUSD", dir, entry, sl, ...tpPlan("XAUUSD", dir, entry, sl, kind === "Swing" ? SWING_TP : kind === "Intraday" ? INTRADAY_TP : TP_PLAN), zone: z, zkey, zf: zq.t0,
       order: useLimit ? "limit" : "instant", ...(useLimit ? { pending: true, expire: 1 } : {}), life: 1, test: true, trial: true, auto: true,
       note: `EA TEST · real ${dir > 0 ? "demand" : "supply"} zone ${tf === "1h" ? "H1" : "M15"} ${z[0].toFixed(2)} - ${z[1].toFixed(2)} (price left it by ${((Math.max(...Z.slice(Z.findIndex((x) => x.t === zq.t) + 1, Z.findIndex((x) => x.t === zq.t) + 5).map((x) => (x.c - Z.find((y) => y.t === zq.t).c) * dir))) / a).toFixed(1)}x ATR) · not a full setup, no confirmation · closes after 1 hour`, status: "running", time: Date.now(), src: srcNow(), closedAt: null } });
     return send(chatId, error ? "Couldn't save the test signal: " + esc(error.message) : `🧪 Test ${kind} ${dir > 0 ? "BUY" : "SELL"}${useLimit ? " LIMIT" : ""} sent on a real zone ${z[0]} - ${z[1]}. The EA should react within about 30 seconds. Send /testend to close it.`);
@@ -3778,11 +3785,41 @@ function chartStructure(c, dir) {
   const ok = (q) => (trend === dir && q && q.to >= n - 60 ? q : null);
   return { choch: ok(last), bos: ok(bos) };
 }
+// The name of a zone inside its box, as close to the middle as the candles allow. line = { v, from }: a line through the box (the SL), the name goes above or
+// below it. mark = the signal arrow [x, y]. false = no room in the box
+function zoneName(g, candles, x0, zone, name, info, line = null, mark = null) {
+  const { x, y, X2 } = g, t = Math.max(g.top, y(Math.max(...zone))), b = Math.min(g.bottom, y(Math.min(...zone))), c0 = (x0 + X2) / 2, wide = (s, k) => s.length * k * 0.7;
+  const ly = line && g.inside(line.v) ? y(line.v) : null, bands = [[t, b], ...(ly !== null && ly > t && ly < b ? [[t, ly - 2], [ly + 2, b]].sort((p, q) => q[1] - q[0] - p[1] + p[0]) : [])], tries = [];
+  for (const size of [24, 20, 17]) for (const [p, q] of bands) if (q - p >= size + 24) tries.push({ mid: (p + q) / 2, size, two: true, up: size + 1, low: 20, w: Math.max(wide(name, size), wide(info, 13)) });
+  for (const size of [16, 14]) for (const [p, q] of bands) if (q - p >= size + 5) tries.push({ mid: (p + q) / 2, size, txt: name + " " + info, up: size / 2 + 1, low: size / 2 + 1, w: wide(name + " " + info, size) });
+  for (const size of [18, 15, 13]) for (const [p, q] of bands) if (q - p >= size + 4) tries.push({ mid: (p + q) / 2, size, txt: name, up: size / 2 + 1, low: size / 2 + 1, w: wide(name, size) });
+  for (const o of tries) {
+    const up = o.mid - o.up, low = o.mid + o.low, spots = [];
+    for (let cx = x0 + o.w / 2 + 8; cx <= X2 - o.w / 2 - 38; cx += 5) spots.push(cx);
+    const cx = spots.sort((p, q) => Math.abs(p - c0) - Math.abs(q - c0)).find((m) => {
+      const l = m - o.w / 2 - 5, r = m + o.w / 2 + 5;
+      return !candles.some((c, i) => x(i) > l && x(i) < r && y(c.h) < low + 2 && y(c.l) > up - 2) && !(ly !== null && r > line.from && ly > up - 2 && ly < low + 2) && !(mark && mark[0] > l - 10 && mark[0] < r + 10 && mark[1] > up - 14 && mark[1] < low + 14);
+    });
+    if (cx === undefined) continue;
+    const a = `${g.bold} text-anchor="middle"`;
+    g.front.push(o.two ? g.text(cx.toFixed(1), (o.mid - 1).toFixed(1), o.size, "#ffffff", name, a) + g.text(cx.toFixed(1), (o.mid + 17).toFixed(1), 13, "#d5d8df", info, a) : g.text(cx.toFixed(1), (o.mid + o.size * 0.36).toFixed(1), o.size, "#ffffff", o.txt, a));
+    return true;
+  }
+  return false;
+}
 function chartSvg(o) {
-  const { candles, title, sub, dir, entry, sl, tps = [], zone = null, zoneFrom = 0, digits = 2, snr = null } = o;
-  const g = mtChart(candles, { title, sub, digits, color: dir > 0 ? "#26a69a" : "#ef5350", must: [entry, sl, ...(tps.length ? [tps[0]] : []), ...(zone || []), ...(snr ? [snr.key] : [])], want: tps.slice(1) });
+  const all = o.candles, candles = all.slice(-(o.show || all.length)), shift = all.length - candles.length; // S&D: closer, from a little before the zone
+  const { title, sub, dir, entry, sl, tps = [], zone = null, zoneFrom = 0, digits = 2, snr = null } = o;
+  const g = mtChart(candles, { title, sub, digits, ...(shift ? { space: Math.round(candles.length * 0.36) } : {}), color: dir > 0 ? "#26a69a" : "#ef5350", must: [entry, sl, ...(tps.length ? [tps[0]] : []), ...(zone || []), ...(snr ? [snr.key] : [])], want: tps.slice(1) });
   const { x, y, K, X2, n, step } = g, last = n - 1, xs = x(last) + step / 2, kc = candles[last];
-  if (zone) { const i = zoneFrom ? Math.max(0, candles.findIndex((c) => c.t >= zoneFrom)) : 0; g.box(zone[0], zone[1], dir > 0 ? K.up : K.dn, { from: x(i) - step / 2, to: xs }); const zy = dir > 0 ? y(Math.min(...zone)) + 18 : y(Math.max(...zone)) - 8; g.front.push(g.text(Math.max(18, Math.min(x(i), xs - 330)), zy, 15, dir > 0 ? K.up : K.dn, `${dir > 0 ? "DEMAND" : "SUPPLY"} ZONE ${Math.min(...zone).toFixed(digits)} - ${Math.max(...zone).toFixed(digits)}${o.zq ? " · " + o.zq : ""}`, `${g.bold} ${g.halo}`)); }
+  if (zone) { // the box covers the whole base and runs on past the last candle, its name inside (admin, 25 Dec 2026)
+    const i = zoneFrom ? Math.max(0, candles.findIndex((c) => c.t >= zoneFrom)) : 0, x0 = x(i) - step / 2, col = dir > 0 ? K.up : K.dn, name = `${dir > 0 ? "DEMAND" : "SUPPLY"} ZONE`, info = `${Math.min(...zone).toFixed(digits)} - ${Math.max(...zone).toFixed(digits)}${o.zq ? " · " + o.zq : ""}`;
+    g.box(zone[0], zone[1], col, { from: x0, op: 0.3 });
+    if (!zoneName(g, candles, x0, zone, name, info, { v: sl, from: xs }, [x(last), dir > 0 ? y(kc.l) + 14 : y(kc.h) - 14])) { // too thin: just outside the box, right of the candles
+      const m = ((xs + X2) / 2).toFixed(1), v = dir > 0 ? y(Math.min(...zone)) + 20 : y(Math.max(...zone)) - 25, a = `${g.bold} ${g.halo} text-anchor="middle"`;
+      g.front.push(g.text(m, v, 17, col, name, a) + g.text(m, v + 17, 13, col, info, a));
+    }
+  }
   if (o.mss && g.inside(o.mss.v)) { // the lower timeframe swing that was broken
     const i = Math.max(0, candles.findLastIndex((c) => c.t <= o.mss.t)), my = y(o.mss.v);
     g.line(o.mss.v, "#f5c542", { width: 2, dash: "7 5", from: x(i), to: xs, tag: false });
@@ -3792,8 +3829,9 @@ function chartSvg(o) {
   const far = tps.filter(g.inside).sort((a, b) => (b - a) * dir)[0];
   g.box(entry, sl, K.dn, { from: xs, op: 0.16, edge: false });
   if (far !== undefined) g.box(entry, far, K.up, { from: xs, op: 0.13, edge: false });
-  const st = chartStructure(candles, dir), ch = o.mss ? null : st.choch, breaks = [ch, st.bos].filter(Boolean); // S&D charts already show their MSS
-  const fv = o.fvg ? { ...o.fvg, i: candles.findLastIndex((c) => c.t <= o.fvg.t) + 1 } : chartFvg(candles, dir, entry, zone && zoneFrom ? candles.findIndex((c) => c.t >= zoneFrom) : -1); // the signal's own FVG (its timeframe) first
+  const near0 = (q) => (q && q.to > shift ? { ...q, from: Math.max(0, q.from - shift), to: q.to - shift } : null), st0 = chartStructure(all, dir), st = { choch: near0(st0.choch), bos: near0(st0.bos) }, ch = o.mss ? null : st.choch, breaks = [ch, st.bos].filter(Boolean); // S&D charts already show their MSS
+  const fv = o.fvg ? { ...o.fvg, i: candles.findLastIndex((c) => c.t <= o.fvg.t) + 1 } : chartFvg(all, dir, entry, zone && zoneFrom ? all.findIndex((c) => c.t >= (o.zoneBase || zoneFrom)) : -1); // the signal's own FVG (its timeframe) first
+  if (fv && !o.fvg) fv.i -= shift;
   if (snr) {
     // one setup = one SNR line (admin, 25 Dec 2026), with the V (support) or A (resistance) that made it
     if (snr.va) {
@@ -3860,8 +3898,10 @@ async function signalChart(s) {
   const word = s.dir > 0 ? "BUY" : "SELL", my = new Date(s.time + 8 * 3600000), zt = Number((String(s.zkey || "").match(/^Z(\d{13})/) || [])[1] || 0);
   const why = String(s.note || "").replace(/^🤖 MEEGO AI · /, "").replace(/^(Demand|Supply) zone \S+ [\d.]+ - [\d.]+ · /, "");
   const label = s.test ? "EA TEST" : mom ? "MOMENTUM" : h4 ? "STRONG SWING" : s.setup === "SNR" ? "SNR " + s.kind.toUpperCase() : s.setup === "REJ" ? "REJECTION " + s.kind.toUpperCase() : s.setup === "BRK8" ? "8 AM BREAK" : s.setup === "KING" ? "ZONE KING" : s.setup === "QM" ? "QM REVERSAL" : s.setup === "CONT" ? "CONTINUATION" : s.setup === "PAT" ? String(s.pattern || "PATTERN") : s.nine ? "9:59 AM SETUP" : s.news === "pre" ? "NEWS" : s.news === "recovery" ? "RECOVERY" : s.news === "ai" ? "AI NEWS" : s.news === "after" ? "NEWS BREAKOUT" : (s.zq ? "S&D " : "") + s.kind.toUpperCase();
+  // S&D: show the zone from close by, 25 candles before its base
+  const zf = Number(s.zf) || zt, zi = s.zq && zf ? list.findIndex((x) => x.t >= zf) : -1, show = zi > 0 ? Math.min(list.length, Math.max(60, list.length - zi + 25)) : 0;
   const opts = {
-    candles: list, dir: s.dir, entry: s.entry, sl: s.sl0 ?? s.sl, tps: s.tps || [s.tp], zone: h4 ? s.dz ?? null : Array.isArray(s.zone) && s.setup !== "SNR" && s.setup !== "REJ" ? s.zone : null, zoneFrom: zt, tf: min, digits: digits(s.sym), zq: s.zq, mss: s.mss, fvg: s.fvg,
+    show, zoneBase: zt, candles: list, dir: s.dir, entry: s.entry, sl: s.sl0 ?? s.sl, tps: s.tps || [s.tp], zone: h4 ? s.dz ?? null : Array.isArray(s.zone) && s.setup !== "SNR" && s.setup !== "REJ" ? s.zone : null, zoneFrom: zf, tf: min, digits: digits(s.sym), zq: s.zq, mss: s.mss, fvg: s.fvg,
     snr: ((s.setup === "SNR" || s.setup === "REJ") && Array.isArray(s.zone)) || (s.setup === "CONT" && s.bt && s.level) ? { key: s.level ?? (s.zone[0] + s.zone[1]) / 2, va: s.va, zone: s.zone, bt: s.bt, rt: s.rt, from: s.lvFrom, rej: s.setup === "REJ" } : null,
     title: `${label} ${word} ${s.sym}`, sub: `${h4 ? "H4" : min === 60 ? "H1" : "M15"} · ${my.toISOString().slice(0, 10).split("-").reverse().join("/")} ${my.toISOString().slice(11, 16)} MYT${why ? " · " + why.slice(0, 90) : ""}`,
   };
@@ -3902,7 +3942,8 @@ function mapChartSvg(candles, zones, levels, price, title, sub) {
   const { x, y, K, step } = g;
   for (const z of zones) {
     const i = z.t < candles[0].t ? 0 : Math.max(0, candles.findIndex((c) => c.t >= z.t)), col = z.dir > 0 ? K.up : K.dn;
-    g.box(z.lo, z.hi, col, { from: x(i) - step / 2, name: `${MTF(z.tf)} ${z.dir > 0 ? "DEMAND" : "SUPPLY"} ${z.lo.toFixed(2)} - ${z.hi.toFixed(2)}` });
+    const x0 = x(i) - step / 2, name = `${MTF(z.tf)} ${z.dir > 0 ? "DEMAND" : "SUPPLY"} ZONE`, info = `${z.lo.toFixed(2)} - ${z.hi.toFixed(2)}`;
+    g.box(z.lo, z.hi, col, { from: x0, op: 0.3, name: zoneName(g, candles, x0, [z.lo, z.hi], name, info) ? "" : name + " " + info });
   }
   // lines closer than 16 px are the same area: one line, both timeframes in its name
   const rows = [];

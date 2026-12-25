@@ -4,7 +4,7 @@
 //|  Get your key by sending /ea to the bot.                          |
 //+------------------------------------------------------------------+
 #property copyright "MEEGO AI"
-#property version   "1.41"
+#property version   "1.42"
 #property description "Copies MEEGO AI gold signals into MT5: draws the zone, enters while price is in it, TP1/TP2/TP3,"
 #property description "instant entries only (no limit orders). After TP1 the SL follows the bot: HOLD = entry, PROTECT = +10 pips, TP2 = TP1."
 #property description "Tools > Options > Expert Advisors > Allow WebRequest for the MEEGO URL first."
@@ -62,7 +62,7 @@ struct Sig
    int    ready;           // 0 = the bot says wait (PR SOP dashboard not lined up yet)
    string setup;           // "SNR" = breakout + retest of a level, "" = supply / demand zone
    double level;           // SNR: the broken level
-   long   bt, lvFrom;      // SNR: breakout time and first touch of the level (ms UTC, 0 = unknown)
+   long   bt, lvFrom;      // SNR: breakout time and first touch of the level. S&D: lvFrom = the first candle of the zone's base (ms UTC, 0 = unknown)
   };
 Sig      g_sigs[];
 struct MapZ { int tf, dir; double lo, hi; long t; };
@@ -559,7 +559,7 @@ color Mix(color a, color b, double k)
 // Filled box behind the candles, from the signal to a little past the last candle
 void DrawBox(string name, datetime t1, double lo, double hi, color c, string text)
   {
-   datetime t2 = TimeCurrent() + 15 * PeriodSeconds();
+   datetime t2 = TimeCurrent() + LabelBars() * PeriodSeconds();
    if(ObjectFind(0, name) < 0)
      {
       ObjectCreate(0, name, OBJ_RECTANGLE, 0, t1, hi, t2, lo);
@@ -611,6 +611,62 @@ void DrawLabel(string name, datetime t, double price, color c, string text, bool
    ObjectSetString(0, name, OBJPROP_TEXT, text);
    ObjectMove(0, name, 0, t, price);
   }
+// 1.42 (admin, 25 Dec 2026, "ikut macam dia tanda zone"): the box starts at the first candle of the base, has a border, and its name is inside.
+// The name goes where no candle is, nearest to the middle of the box (also in the space right of the last candle, clear of the SL line and its label);
+// without room for it, just outside the box, over its start. "SUPPLY ZONE" is shortened to "SUPPLY" when only that fits. sl = 0: no trade plan on the chart.
+void ZoneName(string name, string frame, datetime t1, double lo, double hi, color c, string text, bool demand, double sl)
+  {
+   int      fut = LabelBars();
+   datetime t2 = TimeCurrent() + fut * PeriodSeconds();
+   if(ObjectFind(0, frame) < 0)
+     {
+      ObjectCreate(0, frame, OBJ_RECTANGLE, 0, t1, hi, t2, lo);
+      ObjectSetInteger(0, frame, OBJPROP_FILL, false);
+      ObjectSetInteger(0, frame, OBJPROP_BACK, true);
+      ObjectSetInteger(0, frame, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, frame, OBJPROP_HIDDEN, true);
+     }
+   ObjectSetInteger(0, frame, OBJPROP_COLOR, c);
+   ObjectMove(0, frame, 0, t1, hi);
+   ObjectMove(0, frame, 1, t2, lo);
+   int    px = 1 << (int)ChartGetInteger(0, CHART_SCALE), first = (int)ChartGetInteger(0, CHART_FIRST_VISIBLE_BAR);
+   double span = ChartGetDouble(0, CHART_PRICE_MAX) - ChartGetDouble(0, CHART_PRICE_MIN), high = (double)ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS);
+   uint   w = 0, h = 0;
+   for(int n = 0; n < 6 && span > 0 && high > 0; n++)
+     {
+      int size = 12 - 2 * (n % 3);
+      if(n == 3) StringReplace(text, " ZONE", "");
+      TextSetFont("Arial Bold", -10 * size);
+      TextGetSize(text, w, h);
+      double half = (h / 2.0 + 1) * span / high, room = 20 * span / high;
+      if(hi - lo < 2 * half) continue;                                                   // the box is thinner than the text
+      int need = (int)MathCeil((w + 12.0) / px), b1 = iBarShift(_Symbol, _Period, t1);
+      if(first > 0 && b1 > first) b1 = first;                                            // the zone starts left of the screen
+      int last = MathMax(-fut, first - (int)ChartGetInteger(0, CHART_VISIBLE_BARS) + 1 - fut);
+      double want = (b1 - fut) / 2.0;
+      for(int k = 0; k < 3; k++)                                                         // the middle of the box, along its far edge, along its near edge
+        {
+         double mid = k == 0 ? (lo + hi) / 2 : ((k == 1) == demand) ? lo + half : hi - half;
+         bool   sl0 = (sl > 0 && mid - half < sl + room && mid + half > sl - room);       // the SL line or its label is there, right of the candles
+         int    best = INT_MAX, at = 0, run = 0;
+         for(int b = b1 - 1; b >= last; b--)
+           {
+            bool clear = b < 0 ? !sl0 : (iHigh(_Symbol, _Period, b) < mid - half || iLow(_Symbol, _Period, b) > mid + half);
+            run = clear ? run + 1 : 0;
+            int c0 = b + need / 2, d = (int)MathRound(MathAbs(c0 - want));
+            if(run >= need && d < best) { best = d; at = c0; }
+           }
+         if(best == INT_MAX) continue;
+         DrawLabel(name, at >= 0 ? iTime(_Symbol, _Period, at) : iTime(_Symbol, _Period, 0) - at * PeriodSeconds(), mid, (color)ChartGetInteger(0, CHART_COLOR_FOREGROUND), text, false);
+         ObjectSetInteger(0, name, OBJPROP_ANCHOR, ANCHOR_CENTER);
+         ObjectSetInteger(0, name, OBJPROP_FONTSIZE, size);
+         return;
+        }
+     }
+   if(StringFind(text, "ZONE") < 0) text += " ZONE";
+   DrawLabel(name, t1, demand ? lo : hi, c, text, !demand);
+   ObjectSetInteger(0, name, OBJPROP_FONTSIZE, 9);
+  }
 // The zone box (SNR: the level line, blue = support, red = resistance) and the entry line stay while the zone is valid and the signal is running or its trade is open
 void DrawZones()
   {
@@ -641,7 +697,13 @@ void DrawZones()
             DrawLabel("MEEGO_ZN_" + g_sigs[i].id8, tb, g_sigs[i].level, sup ? clrDodgerBlue : clrRed, nm + (sup ? " SUPPORT" : " RESISTANCE"), sup);
            }
          else
+           {
+            bool snd = g_sigs[i].setup == "" && g_sigs[i].lvFrom > 0;   // S&D: from the base, not from the signal
+            if(snd) t1 = (datetime)(g_sigs[i].lvFrom / 1000 + off);
             DrawBox("MEEGO_ZR_" + g_sigs[i].id8, t1, g_sigs[i].zLo, g_sigs[i].zHi, c, t);
+            if(snd) ZoneName("MEEGO_ZC_" + g_sigs[i].id8, "MEEGO_ZF_" + g_sigs[i].id8, t1, g_sigs[i].zLo, g_sigs[i].zHi, c, g_sigs[i].dir > 0 ? "DEMAND ZONE" : "SUPPLY ZONE", g_sigs[i].dir > 0, InpDrawPlan ? g_sigs[i].sl : 0);
+            t1 = (datetime)(g_sigs[i].time / 1000 + off);
+           }
          if(!InpDrawPlan) DrawRay("MEEGO_ZE_" + g_sigs[i].id8, t1, g_sigs[i].entry, clrWhite, 1, STYLE_DOT, "MEEGO " + g_sigs[i].kind + " entry " + DoubleToString(g_sigs[i].entry, 2));
          keep += g_sigs[i].id8 + ",";
         }
@@ -782,7 +844,7 @@ void DrawMap()
       for(int i = 0; i < ArraySize(g_mz); i++)
         {
          string nm = "MEEGO_M_Z" + IntegerToString(i), t = "S&D " + TfName(g_mz[i].tf) + (g_mz[i].dir > 0 ? " demand " : " supply ") + DoubleToString(g_mz[i].lo, 2) + " - " + DoubleToString(g_mz[i].hi, 2);
-         datetime t1 = (datetime)(g_mz[i].t / 1000 + off), t2 = TimeCurrent() + 15 * PeriodSeconds();
+         datetime t1 = (datetime)(g_mz[i].t / 1000 + off), t2 = TimeCurrent() + LabelBars() * PeriodSeconds();
          ObjectCreate(0, nm, OBJ_RECTANGLE, 0, t1, g_mz[i].hi, t2, g_mz[i].lo);
          ObjectSetInteger(0, nm, OBJPROP_FILL, true);
          ObjectSetInteger(0, nm, OBJPROP_BACK, true);
@@ -790,7 +852,8 @@ void DrawMap()
          ObjectSetInteger(0, nm, OBJPROP_HIDDEN, true);
          ObjectSetInteger(0, nm, OBJPROP_COLOR, Mix(g_mz[i].dir > 0 ? clrMediumSeaGreen : clrTomato, bg, k));
          ObjectSetString(0, nm, OBJPROP_TOOLTIP, t);
-         DrawLabel("MEEGO_M_T" + IntegerToString(i), t1, g_mz[i].dir > 0 ? g_mz[i].lo : g_mz[i].hi, g_mz[i].dir > 0 ? clrMediumSeaGreen : clrTomato, TfName(g_mz[i].tf) + (g_mz[i].dir > 0 ? " DEMAND" : " SUPPLY"), g_mz[i].dir < 0);
+         ZoneName("MEEGO_M_T" + IntegerToString(i), "MEEGO_M_F" + IntegerToString(i), t1, g_mz[i].lo, g_mz[i].hi, g_mz[i].dir > 0 ? clrMediumSeaGreen : clrTomato,
+                  TfName(g_mz[i].tf) + (g_mz[i].dir > 0 ? " DEMAND ZONE" : " SUPPLY ZONE"), g_mz[i].dir > 0, 0);
         }
    if(InpMapLevels)
       for(int i = 0; i < ArraySize(g_ml); i++)
@@ -1131,6 +1194,6 @@ void Poll()
 void Header()
   {
    string lotTxt = InpFixedLot > 0 ? IntegerToString(InpLayers) + " x " + DoubleToString(InpFixedLot, 2) + " lot" : "risk " + DoubleToString(InpRiskPct, 2) + "%";
-   Comment("MEEGO AI EA 1.41 (" + g_sym + ", " + lotTxt + (TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED) ? "" : ", ALGO TRADING IS OFF") + "): " + g_status + TradingText() + (g_admin && InpSendData ? "\nPrices to the bot: " + g_data + (g_fast > 0 ? " - live every " + IntegerToString(g_fast) + " s" : "") : ""));
+   Comment("MEEGO AI EA 1.42 (" + g_sym + ", " + lotTxt + (TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED) ? "" : ", ALGO TRADING IS OFF") + "): " + g_status + TradingText() + (g_admin && InpSendData ? "\nPrices to the bot: " + g_data + (g_fast > 0 ? " - live every " + IntegerToString(g_fast) + " s" : "") : ""));
   }
 //+------------------------------------------------------------------+
