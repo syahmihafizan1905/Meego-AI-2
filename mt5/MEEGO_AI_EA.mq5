@@ -4,7 +4,7 @@
 //|  Get your key by sending /ea to the bot.                          |
 //+------------------------------------------------------------------+
 #property copyright "MEEGO AI"
-#property version   "1.43"
+#property version   "1.44"
 #property description "Copies MEEGO AI gold signals into MT5: draws the zone, enters while price is in it, TP1/TP2/TP3,"
 #property description "instant entries only (no limit orders). After TP1 the SL follows the bot: HOLD = entry, PROTECT = +10 pips, TP2 = TP1."
 #property description "Tools > Options > Expert Advisors > Allow WebRequest for the MEEGO URL first."
@@ -100,7 +100,7 @@ Pat    g_pat[];
 long   g_pc       = 0;           // the pattern window
 bool   g_ptLooked = false;
 double g_box[];                  // the words drawn so far: left, right, bottom, top in pixels
-string g_ptSig    = "", g_ptFit = "", g_ptHead = "", g_rings = "";
+string g_ptSig    = "", g_ptFit = "", g_ptHead = "", g_rings = "", g_ptSaid = "";
 double g_ptHi     = 0, g_ptLo = 0;
 ulong  g_ptAt     = 0;
 
@@ -742,7 +742,7 @@ void DrawZones()
            }
          else
            {
-            bool snd = g_sigs[i].setup == "" && g_sigs[i].lvFrom > 0;   // S&D: from the base, not from the signal
+            bool snd = StringLen(g_sigs[i].setup) == 0 && g_sigs[i].lvFrom > 0;   // S&D: from the base, not from the signal
             if(snd) t1 = (datetime)(g_sigs[i].lvFrom / 1000 + off);
             DrawBox("MEEGO_ZR_" + g_sigs[i].id8, t1, g_sigs[i].zLo, g_sigs[i].zHi, c, t);
             if(snd) ZoneName("MEEGO_ZC_" + g_sigs[i].id8, "MEEGO_ZF_" + g_sigs[i].id8, t1, g_sigs[i].zLo, g_sigs[i].zHi, c, g_sigs[i].dir > 0 ? "DEMAND ZONE" : "SUPPLY ZONE", g_sigs[i].dir > 0, InpDrawPlan ? g_sigs[i].sl : 0);
@@ -885,7 +885,7 @@ bool ParsePat(string line, Pat &p)
    p.ahead = (int)MathMax(5, StringToInteger(f[10]));
    p.neck = f[11];                   p.side = f[12];                     p.path = f[13];  p.rings = f[14];
    p.brk = StringToInteger(f[15]);   p.ret = StringToInteger(f[16]);     p.fill = (int)StringToInteger(f[17]);
-   return(p.at > 0 && p.dir != 0 && p.target > 0 && p.neck != "" && p.path != "");
+   return(p.at > 0 && p.dir != 0 && p.target > 0 && StringLen(p.neck) > 0 && StringLen(p.path) > 0);
   }
 ENUM_TIMEFRAMES PatTf(int m)
   {
@@ -1040,7 +1040,7 @@ string PatRingImage(int r, bool dot)
 void PatRing(string id, datetime t, double v, int r, bool dot)
   {
    string n = PT + id, img = PatRingImage(r, dot);
-   if(img == "" || !ObjectCreate(g_pc, n, OBJ_BITMAP, 0, t, v)) return;
+   if(StringLen(img) == 0 || !ObjectCreate(g_pc, n, OBJ_BITMAP, 0, t, v)) return;
    ObjectSetString(g_pc, n, OBJPROP_BMPFILE, img);
    ObjectSetInteger(g_pc, n, OBJPROP_ANCHOR, ANCHOR_CENTER);
    ObjectSetInteger(g_pc, n, OBJPROP_BACK, false);
@@ -1164,7 +1164,7 @@ bool PatDraw(Pat &p, string state, string also, double hi, double lo, int w, int
       if(rb[i] < 0) return(false);
      }
    if(!PatTwo(p.neck, tf, neck)) return(false);
-   bool two = (p.side != "");
+   bool two = (StringLen(p.side) > 0);
    if(two && !PatTwo(p.side, tf, side)) return(false);
    bool live = (state != "TARGET HIT" && state != "FAILED");
    ObjectsDeleteAll(g_pc, PT);
@@ -1208,7 +1208,7 @@ bool PatDraw(Pat &p, string state, string also, double hi, double lo, int w, int
    double near = 1e9;
    for(int i = 0; i < m; i++)
       for(int j = i + 1; j < m; j++) near = MathMin(near, MathSqrt(MathPow((rb[i] - rb[j]) * pxb, 2) + MathPow((rv[i] - rv[j]) / pxv, 2)));
-   int r = (int)MathRound(MathMax(8.0, MathMin(m > 0 && word[0] != "" ? 21.0 : 14.0, near * 0.46)));
+   int r = (int)MathRound(MathMax(8.0, MathMin(m > 0 && StringLen(word[0]) > 0 ? 21.0 : 14.0, near * 0.46)));
    for(int i = 0; i < n; i++) if(dot[i] == 1) PatRing("D" + IntegerToString(i), PatTime(tf, b[i]), v[i], 4, true);
    for(int i = 0; i < m; i++)
      {
@@ -1220,7 +1220,7 @@ bool PatDraw(Pat &p, string state, string also, double hi, double lo, int w, int
       g_box[at + 1] = -rb[i] * pxb + r + 1;
       g_box[at + 2] = rv[i] / pxv - sign * 0.3 * r - r - 1;
       g_box[at + 3] = rv[i] / pxv - sign * 0.3 * r + r + 1;
-      if(word[i] == "") continue;
+      if(StringLen(word[i]) == 0) continue;
       int    half = (int)MathCeil(StringLen(word[i]) * 4.5 / pxb);
       double x = rv[i] + sign * (0.7 * r + 3) * pxv;
       for(int j = (int)MathMax(0, rb[i] - half); j <= rb[i] + half; j++)
@@ -1274,14 +1274,14 @@ bool PatDraw(Pat &p, string state, string also, double hi, double lo, int w, int
       ObjectSetInteger(g_pc, bgn, OBJPROP_XDISTANCE, 6);
       ObjectSetInteger(g_pc, bgn, OBJPROP_YDISTANCE, 16);
       ObjectSetInteger(g_pc, bgn, OBJPROP_XSIZE, (int)MathMax(StringLen(p.name) * 15, StringLen(sub) * 6.2) + 14);
-      ObjectSetInteger(g_pc, bgn, OBJPROP_YSIZE, also != "" ? 68 : 52);
+      ObjectSetInteger(g_pc, bgn, OBJPROP_YSIZE, StringLen(also) > 0 ? 68 : 52);
       ObjectSetInteger(g_pc, bgn, OBJPROP_BGCOLOR, bg);
       ObjectSetInteger(g_pc, bgn, OBJPROP_BORDER_TYPE, BORDER_FLAT);
       PatStyle(bgn, bg, 1, STYLE_SOLID, false);
      }
    PatLabel("N1", 20, p.name, clrWhite, 16, "Arial Bold");
    PatLabel("N2", 48, sub, C'201,206,216', 9, "Arial");
-   if(also != "") PatLabel("N3", 66, "Also: " + also, C'124,132,146', 8, "Arial");
+   if(StringLen(also) > 0) PatLabel("N3", 66, "Also: " + also, C'124,132,146', 8, "Arial");
    if(state == "FORMING") PatBadge(state, yellow, C'42,47,58');
    else if(state == "FAILED") PatBadge(state, C'201,206,216', C'42,47,58');
    else PatBadge(state, bg, state == "TARGET HIT" ? C'52,211,166' : ink);
@@ -1297,10 +1297,10 @@ void DrawPattern()
    for(int i = 0; i < n; i++) if(nw < 0 || g_pat[i].at > g_pat[nw].at || (g_pat[i].at == g_pat[nw].at && g_pat[i].tf > g_pat[nw].tf)) nw = i;
    string st = nw >= 0 ? PatState(g_pat[nw]) : "";
    g_ptHead = nw < 0 ? "" : "\nPATTERN: " + g_pat[nw].name + " " + PatTfName(g_pat[nw].tf) + " " + st + " | target " + DoubleToString(g_pat[nw].target, 2);
-   bool fresh = (nw >= 0 && (!GlobalVariableCheck("MEEGO_PT") || (double)g_pat[nw].at > GlobalVariableGet("MEEGO_PT")));
-   if(fresh) GlobalVariableSet("MEEGO_PT", (double)g_pat[nw].at);
+   bool fresh = (nw >= 0 && (!GlobalVariableCheck("MEEGO_PTN") || (double)g_pat[nw].at > GlobalVariableGet("MEEGO_PTN")));
+   if(fresh) GlobalVariableSet("MEEGO_PTN", (double)g_pat[nw].at);
    if(!PatWindow(fresh, nw >= 0 ? g_pat[nw].tf : 60)) return;
-   if(ChartGetString(g_pc, CHART_EXPERT_NAME) != "")              // a template put an EA in the new window: never two of them
+   if(StringLen(ChartGetString(g_pc, CHART_EXPERT_NAME)) > 0)     // a template put an EA in the new window: never two of them (a chart without an EA answers NULL, and NULL != "" is true)
      {
       Print("MEEGO AI EA: closed the pattern window, your default template starts an EA in every new chart");
       ChartClose(g_pc);
@@ -1319,7 +1319,7 @@ void DrawPattern()
    for(int i = 0; i < n; i++)
      {
       if(PatTf(g_pat[i].tf) == tf && ChartSymbol(g_pc) == g_sym) k = i;
-      else if(more++ < 3) also += (also == "" ? "" : ", ") + PatTfName(g_pat[i].tf) + " " + g_pat[i].name;
+      else if(more++ < 3) also += (StringLen(also) == 0 ? "" : ", ") + PatTfName(g_pat[i].tf) + " " + g_pat[i].name;
      }
    if(k < 0)
      {
@@ -1344,7 +1344,11 @@ void DrawPattern()
    int    scale = (int)ChartGetInteger(g_pc, CHART_SCALE);
    string state = PatState(g_pat[k]), sig = fit + "|" + state + "|" + also + "|" + IntegerToString((long)iTime(g_sym, tf, 0)) + "|" + IntegerToString(h) + "|" + IntegerToString(scale) + "|" + DoubleToString(hi, 2) + "|" + DoubleToString(lo, 2);
    if(sig == g_ptSig) return;
-   if(PatDraw(g_pat[k], state, also, hi, lo, w, h, scale)) g_ptSig = sig;
+   if(!PatDraw(g_pat[k], state, also, hi, lo, w, h, scale)) return;
+   g_ptSig = sig;
+   if(g_ptSaid == g_pat[k].line + state) return;
+   g_ptSaid = g_pat[k].line + state;
+   Print("MEEGO AI EA: pattern drawn: ", g_pat[k].name, " ", PatTfName(g_pat[k].tf), " ", state, ", ", ObjectsTotal(g_pc), " objects");
   }
 
 string TfName(int m) { return(m >= 1440 ? "D1" : m >= 60 ? "H" + IntegerToString(m / 60) : "M" + IntegerToString(m)); }
@@ -1747,6 +1751,6 @@ void Poll()
 void Header()
   {
    string lotTxt = InpFixedLot > 0 ? IntegerToString(InpLayers) + " x " + DoubleToString(InpFixedLot, 2) + " lot" : "risk " + DoubleToString(InpRiskPct, 2) + "%";
-   Comment("MEEGO AI EA 1.43 (" + g_sym + ", " + lotTxt + (TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED) ? "" : ", ALGO TRADING IS OFF") + "): " + g_status + (Quiet() && GetTickCount64() - g_startAt > 120000 ? " - gold is closed, orders wait" : "") + TradingText() + g_ptHead + (g_admin && InpSendData ? "\nPrices to the bot: " + g_data + (g_fast > 0 ? " - live every " + IntegerToString(g_fast) + " s" : "") : ""));
+   Comment("MEEGO AI EA 1.44 (" + g_sym + ", " + lotTxt + (TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED) ? "" : ", ALGO TRADING IS OFF") + "): " + g_status + (Quiet() && GetTickCount64() - g_startAt > 120000 ? " - gold is closed, orders wait" : "") + TradingText() + g_ptHead + (g_admin && InpSendData ? "\nPrices to the bot: " + g_data + (g_fast > 0 ? " - live every " + IntegerToString(g_fast) + " s" : "") : ""));
   }
 //+------------------------------------------------------------------+
