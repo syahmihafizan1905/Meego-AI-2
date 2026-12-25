@@ -4,7 +4,7 @@
 //|  Get your key by sending /ea to the bot.                          |
 //+------------------------------------------------------------------+
 #property copyright "MEEGO AI"
-#property version   "1.42"
+#property version   "1.43"
 #property description "Copies MEEGO AI gold signals into MT5: draws the zone, enters while price is in it, TP1/TP2/TP3,"
 #property description "instant entries only (no limit orders). After TP1 the SL follows the bot: HOLD = entry, PROTECT = +10 pips, TP2 = TP1."
 #property description "Tools > Options > Expert Advisors > Allow WebRequest for the MEEGO URL first."
@@ -41,6 +41,7 @@ input int    InpZoneShade     = 30;        // Box strength (10 = faint, 100 = so
 input bool   InpDrawPlan      = true;      // Draw every running signal like the bot's chart: red box to the SL, green box to the TP3, ENTRY / SL / TP lines with prices
 input bool   InpMapZones      = true;      // Draw the bot's current S&D zones (M15, H1, H4)
 input bool   InpMapLevels     = true;      // Draw the bot's current SNR lines (M15, H1, H4, D1): red above price, blue below
+input bool   InpDrawPattern   = true;      // Chart pattern from the bot: draw it in a chart window of its own
 input int    InpPollSec       = 30;        // Check for signals every N seconds
 input bool   InpSendData      = true;      // Admin only: send this broker's gold prices to the bot
 input long   InpMagic         = 771905;    // Magic number
@@ -79,6 +80,30 @@ ulong    g_polled  = 0;     // last normal check
 ulong    g_px      = 0;     // last fast price
 double   g_pxBid   = 0;     // the price sent last
 #define  PIP 0.1
+ulong    g_startAt = 0, g_tickAt = 0;   // the EA's start and the last new gold price (GetTickCount64)
+long     g_tickMs  = 0;                 // the time of that price
+uint     g_failRc  = 0;                 // why the broker refused the last order
+//+------------------------------------------------------------------+
+// Chart patterns (1.43): when the bot sends a chart pattern, the same drawing in a chart window of its own, on the pattern's timeframe, so it never
+// covers the setup on this chart. The window is used again for the next pattern. Closed by hand, it stays closed until the bot sends a new one.
+// Another pattern the bot sent earlier: change that window's timeframe to it.
+#define PT     "MEEGO_PT_"
+#define PT_OWN "MEEGO_PTOWN"    // marks the window, also after a restart of MT5
+struct Pat
+  {
+   long   at, last, brk, ret;    // seconds UTC: sent, the last candle then, the break, the retest (0 = none)
+   int    tf, dir, ahead, fill;  // ahead = candles of room on the right; fill 1 = between the outline and the line, 2 = between the two lines
+   string state, name, type, neck, side, path, rings, line;
+   double target, stop;
+  };
+Pat    g_pat[];
+long   g_pc       = 0;           // the pattern window
+bool   g_ptLooked = false;
+double g_box[];                  // the words drawn so far: left, right, bottom, top in pixels
+string g_ptSig    = "", g_ptFit = "", g_ptHead = "", g_rings = "";
+double g_ptHi     = 0, g_ptLo = 0;
+ulong  g_ptAt     = 0;
+
 
 //+------------------------------------------------------------------+
 // The symbol from the Inputs; if the broker doesn't have it: the chart's symbol when it is XAUUSD with a suffix, else the first XAUUSD... symbol
@@ -120,11 +145,16 @@ int OnInit()
    trade.SetTypeFillingBySymbol(g_sym);
    ObjectsDeleteAll(0, "MEEGO_ZT_");   // zone lines of older versions
    ObjectsDeleteAll(0, "MEEGO_ZB_");
+   g_startAt = GetTickCount64();
+   g_rings = "";                       // the pattern window is drawn again after a restart
+   g_ptSig = "";
+   g_ptFit = "";
+   g_ptLooked = false;
    EventSetTimer(1);
    OnTimer();
    return(INIT_SUCCEEDED);
   }
-void OnDeinit(const int reason) { EventKillTimer(); Comment(""); ObjectsDeleteAll(0, "MEEGO_Z"); ObjectsDeleteAll(0, "MEEGO_M_"); ObjectsDeleteAll(0, "MEEGO_P_"); }
+void OnDeinit(const int reason) { EventKillTimer(); Comment(""); ObjectsDeleteAll(0, "MEEGO_Z"); ObjectsDeleteAll(0, "MEEGO_M_"); ObjectsDeleteAll(0, "MEEGO_P_"); if(reason == REASON_REMOVE && g_pc > 0) { ObjectsDeleteAll(g_pc, "MEEGO_PT"); ChartRedraw(g_pc); } }
 void OnTick()
   {
    if(g_sym == "" || GetTickCount64() - g_work < 1000) return;   // at most once a second
@@ -290,6 +320,7 @@ double NormLot(double v)
 // Open a new signal in layers: at market, as limit orders of a limit signal, or (zoneLimit > 0) as limit orders at the zone
 bool OpenSignal(Sig &s, double zoneLimit = 0)
   {
+   g_failRc = 0;
    int    dg  = (int)SymbolInfoInteger(g_sym, SYMBOL_DIGITS);
    double ask = SymbolInfoDouble(g_sym, SYMBOL_ASK), bid = SymbolInfoDouble(g_sym, SYMBOL_BID);
    if(ask <= 0 || bid <= 0) return(false);
@@ -366,7 +397,12 @@ bool OpenSignal(Sig &s, double zoneLimit = 0)
          r = (s.dir > 0) ? trade.Buy(lots[i], g_sym, 0, sl, tp, c)
                          : trade.Sell(lots[i], g_sym, 0, sl, tp, c);
       if(r && (trade.ResultRetcode() == TRADE_RETCODE_DONE || trade.ResultRetcode() == TRADE_RETCODE_PLACED || trade.ResultRetcode() == TRADE_RETCODE_DONE_PARTIAL)) ok++;
-      else Print("MEEGO AI EA: order failed for ", s.id8, " part ", i + 1, ": ", trade.ResultRetcode(), " ", trade.ResultRetcodeDescription());
+      else
+        {
+         g_failRc = trade.ResultRetcode();
+         Print("MEEGO AI EA: order failed for ", s.id8, " part ", i + 1, ": ", g_failRc, " ", trade.ResultRetcodeDescription());
+         if(ok == 0 && (g_failRc == TRADE_RETCODE_NO_MONEY || g_failRc == TRADE_RETCODE_MARKET_CLOSED)) break;   // the other parts would be refused too
+        }
      }
    if(ok > 0)
      {
@@ -484,6 +520,7 @@ int SigIndex(string id8)
 // Also closes trades whose time is up.
 void ManageBE()
   {
+   if(Quiet()) return;                             // gold is closed: the broker refuses every change until it opens
    int    dg = (int)SymbolInfoInteger(g_sym, SYMBOL_DIGITS);
    double pt = SymbolInfoDouble(g_sym, SYMBOL_POINT);
    double gap = MathMax(5 * PIP, (SymbolInfoInteger(g_sym, SYMBOL_TRADE_STOPS_LEVEL) + 5) * pt);   // the SL must stay this far from the price
@@ -556,10 +593,17 @@ color Mix(color a, color b, double k)
        bl = (int)MathRound(((a >> 16) & 0xFF) * k + ((b >> 16) & 0xFF) * (1 - k));
    return((color)(r | (g << 8) | (bl << 16)));
   }
+// Where the boxes and their prices end: a few candles past the last gold candle. Not TimeCurrent(): that clock runs on with the other symbols while gold is
+// closed, and the boxes ran off the screen with their ENTRY / SL / TP prices (1.43)
+datetime BoxEnd()
+  {
+   datetime last = iTime(_Symbol, _Period, 0);
+   return((last > 0 ? last : TimeCurrent()) + LabelBars() * PeriodSeconds());
+  }
 // Filled box behind the candles, from the signal to a little past the last candle
 void DrawBox(string name, datetime t1, double lo, double hi, color c, string text)
   {
-   datetime t2 = TimeCurrent() + LabelBars() * PeriodSeconds();
+   datetime t2 = BoxEnd();
    if(ObjectFind(0, name) < 0)
      {
       ObjectCreate(0, name, OBJ_RECTANGLE, 0, t1, hi, t2, lo);
@@ -617,7 +661,7 @@ void DrawLabel(string name, datetime t, double price, color c, string text, bool
 void ZoneName(string name, string frame, datetime t1, double lo, double hi, color c, string text, bool demand, double sl)
   {
    int      fut = LabelBars();
-   datetime t2 = TimeCurrent() + fut * PeriodSeconds();
+   datetime t2 = BoxEnd();
    if(ObjectFind(0, frame) < 0)
      {
       ObjectCreate(0, frame, OBJ_RECTANGLE, 0, t1, hi, t2, lo);
@@ -795,7 +839,7 @@ void DrawPlans()
         {
          Sig s = g_sigs[best];
          long     off = (long)MathRound(((double)TimeTradeServer() - (double)TimeGMT()) / 1800.0) * 1800;   // server clock - UTC
-         datetime t1 = (datetime)(s.time / 1000 + off), t2 = TimeCurrent() + LabelBars() * PeriodSeconds();
+         datetime t1 = (datetime)(s.time / 1000 + off), t2 = BoxEnd();
          double   far = s.tp3 > 0 ? s.tp3 : s.tp2 > 0 ? s.tp2 : s.tp1;
          string   p = "MEEGO_P_" + s.id8 + "_", w = s.dir > 0 ? "BUY" : "SELL", nm = SetupName(s);
          // 1.38: once the SL has moved, the old SL and its red box go; an SL at the entry shares the entry's label
@@ -830,6 +874,479 @@ void DrawPlans()
    ChartRedraw();
   }
 
+bool ParsePat(string line, Pat &p)
+  {
+   string f[];
+   if(StringSplit(line, '|', f) < 18) return(false);
+   p.line = line;
+   p.at = StringToInteger(f[1]);     p.tf = (int)StringToInteger(f[2]);  p.dir = (int)StringToInteger(f[3]);
+   p.state = f[4];                   p.name = f[5];                      p.type = f[6];
+   p.target = StringToDouble(f[7]);  p.stop = StringToDouble(f[8]);      p.last = StringToInteger(f[9]);
+   p.ahead = (int)MathMax(5, StringToInteger(f[10]));
+   p.neck = f[11];                   p.side = f[12];                     p.path = f[13];  p.rings = f[14];
+   p.brk = StringToInteger(f[15]);   p.ret = StringToInteger(f[16]);     p.fill = (int)StringToInteger(f[17]);
+   return(p.at > 0 && p.dir != 0 && p.target > 0 && p.neck != "" && p.path != "");
+  }
+ENUM_TIMEFRAMES PatTf(int m)
+  {
+   if(m == 1) return(PERIOD_M1);
+   if(m == 3) return(PERIOD_M3);
+   if(m == 5) return(PERIOD_M5);
+   if(m == 15) return(PERIOD_M15);
+   if(m == 240) return(PERIOD_H4);
+   if(m == 1440) return(PERIOD_D1);
+   if(m == 10080) return(PERIOD_W1);
+   return(PERIOD_H1);
+  }
+string PatTfName(int m) { return(m >= 10080 ? "W1" : TfName(m)); }
+// The candle of this broker for a time of the bot (0 = the running one), -1 = no candles yet
+int PatBar(ENUM_TIMEFRAMES tf, long utc) { return(iBarShift(g_sym, tf, (datetime)(utc + UtcOffset()), false)); }
+// The same for a top (top 1) or low (top 0): another broker's H4 / D1 candles can start at another hour, so the candle beside it may hold the swing
+int PatSwing(ENUM_TIMEFRAMES tf, long utc, double v, int top)
+  {
+   int b = PatBar(tf, utc);
+   if(b < 0 || top < 0) return(b);
+   int    best = b;
+   double d = MathAbs((top == 1 ? iHigh(g_sym, tf, b) : iLow(g_sym, tf, b)) - v);
+   d -= 0.05 * (iHigh(g_sym, tf, b) - iLow(g_sym, tf, b));       // the same candle unless another one is clearly closer
+   for(int j = b - 1; j <= b + 1; j += 2)
+     {
+      if(j < 0) continue;
+      double x = top == 1 ? iHigh(g_sym, tf, j) : iLow(g_sym, tf, j);
+      if(x > 0 && MathAbs(x - v) < d) { d = MathAbs(x - v); best = j; }
+     }
+   return(best);
+  }
+// The time of candle b; b below 0 = that many candles after the running one
+datetime PatTime(ENUM_TIMEFRAMES tf, int b)
+  {
+   if(b >= 0) return(iTime(g_sym, tf, b));
+   return(iTime(g_sym, tf, 0) + (-b) * PeriodSeconds(tf));
+  }
+// How the pattern stands on this broker's candles now
+string PatState(Pat &p)
+  {
+   ENUM_TIMEFRAMES tf = PatTf(p.tf);
+   for(int j = PatBar(tf, p.last) - 1; j >= 0; j--)
+     {
+      double hi = iHigh(g_sym, tf, j), lo = iLow(g_sym, tf, j), cl = iClose(g_sym, tf, j);
+      if(hi <= 0 || lo <= 0) continue;
+      if(p.state != "F" && (p.dir > 0 ? hi >= p.target : lo <= p.target)) return("TARGET HIT");
+      if(j > 0 && (p.dir > 0 ? cl < p.stop : cl > p.stop)) return("FAILED");
+     }
+   return(p.state == "R" ? "RETEST CONFIRMED" : p.state == "C" ? "CONFIRMED" : "FORMING");
+  }
+void PatStyle(string n, color c, int width, ENUM_LINE_STYLE st, bool back)
+  {
+   ObjectSetInteger(g_pc, n, OBJPROP_COLOR, c);
+   ObjectSetInteger(g_pc, n, OBJPROP_WIDTH, width);
+   ObjectSetInteger(g_pc, n, OBJPROP_STYLE, st);
+   ObjectSetInteger(g_pc, n, OBJPROP_BACK, back);
+   ObjectSetInteger(g_pc, n, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(g_pc, n, OBJPROP_HIDDEN, true);
+  }
+void PatLine(string id, datetime t1, double v1, datetime t2, double v2, color c, int width, ENUM_LINE_STYLE st)
+  {
+   string n = PT + id;
+   if(!ObjectCreate(g_pc, n, OBJ_TREND, 0, t1, v1, t2, v2)) return;
+   ObjectSetInteger(g_pc, n, OBJPROP_RAY_RIGHT, false);
+   PatStyle(n, c, width, st, false);
+  }
+void PatTri(string id, datetime t1, double v1, datetime t2, double v2, datetime t3, double v3, color c)
+  {
+   string n = PT + id;
+   if(!ObjectCreate(g_pc, n, OBJ_TRIANGLE, 0, t1, v1, t2, v2, t3, v3)) return;
+   ObjectSetInteger(g_pc, n, OBJPROP_FILL, true);
+   PatStyle(n, c, 1, STYLE_SOLID, true);
+  }
+void PatWord(string id, datetime t, double v, string text, color c, int size, ENUM_ANCHOR_POINT anchor)
+  {
+   string n = PT + id;
+   if(!ObjectCreate(g_pc, n, OBJ_TEXT, 0, t, v)) return;
+   ObjectSetString(g_pc, n, OBJPROP_TEXT, text);
+   ObjectSetString(g_pc, n, OBJPROP_FONT, "Arial Bold");
+   ObjectSetInteger(g_pc, n, OBJPROP_FONTSIZE, size);
+   ObjectSetInteger(g_pc, n, OBJPROP_ANCHOR, anchor);
+   PatStyle(n, c, 1, STYLE_SOLID, false);
+  }
+void PatLabel(string id, int y, string text, color c, int size, string font)
+  {
+   string n = PT + id;
+   if(!ObjectCreate(g_pc, n, OBJ_LABEL, 0, 0, 0)) return;
+   ObjectSetInteger(g_pc, n, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+   ObjectSetInteger(g_pc, n, OBJPROP_XDISTANCE, 12);
+   ObjectSetInteger(g_pc, n, OBJPROP_YDISTANCE, y);
+   ObjectSetString(g_pc, n, OBJPROP_TEXT, text);
+   ObjectSetString(g_pc, n, OBJPROP_FONT, font);
+   ObjectSetInteger(g_pc, n, OBJPROP_FONTSIZE, size);
+   PatStyle(n, c, 1, STYLE_SOLID, false);
+  }
+void PatBadge(string text, color c, color back)
+  {
+   string n = PT + "BADGE";
+   int    w = StringLen(text) * 9 + 24;
+   if(!ObjectCreate(g_pc, n, OBJ_EDIT, 0, 0, 0)) return;
+   ObjectSetInteger(g_pc, n, OBJPROP_CORNER, CORNER_RIGHT_UPPER);
+   ObjectSetInteger(g_pc, n, OBJPROP_XDISTANCE, w + 12);
+   ObjectSetInteger(g_pc, n, OBJPROP_YDISTANCE, 20);
+   ObjectSetInteger(g_pc, n, OBJPROP_XSIZE, w);
+   ObjectSetInteger(g_pc, n, OBJPROP_YSIZE, 26);
+   ObjectSetString(g_pc, n, OBJPROP_TEXT, text);
+   ObjectSetString(g_pc, n, OBJPROP_FONT, "Arial Bold");
+   ObjectSetInteger(g_pc, n, OBJPROP_FONTSIZE, 9);
+   ObjectSetInteger(g_pc, n, OBJPROP_ALIGN, ALIGN_CENTER);
+   ObjectSetInteger(g_pc, n, OBJPROP_READONLY, true);
+   PatStyle(n, c, 1, STYLE_SOLID, false);
+   ObjectSetInteger(g_pc, n, OBJPROP_BGCOLOR, back);
+   ObjectSetInteger(g_pc, n, OBJPROP_BORDER_COLOR, back);
+  }
+// Is there room for a word (size 9) at candle b, price v? It is then kept for it
+bool PatFree(int b, double v, int len, ENUM_ANCHOR_POINT an, double pxb, double pxv)
+  {
+   double w = len * 7.5 + 4, x = -b * pxb, y = v / pxv;
+   bool   end = (an == ANCHOR_RIGHT_LOWER || an == ANCHOR_RIGHT_UPPER), up = (an == ANCHOR_LOWER || an == ANCHOR_RIGHT_LOWER);
+   double x1 = end ? x - w : x - w / 2, x2 = x1 + w, y1 = up ? y : y - 14, y2 = y1 + 14;
+   int    n = ArraySize(g_box);
+   for(int i = 0; i < n; i += 4)
+      if(x1 < g_box[i + 1] && g_box[i] < x2 && y1 < g_box[i + 3] && g_box[i + 2] < y2) return(false);
+   ArrayResize(g_box, n + 4);
+   g_box[n] = x1; g_box[n + 1] = x2; g_box[n + 2] = y1; g_box[n + 3] = y2;
+   return(true);
+  }
+// A smooth circle as a small picture: it keeps its size on the screen when the chart is zoomed. dot = the small point where two lines meet
+string PatRingImage(int r, bool dot)
+  {
+   string res = "::MEEGO_RING_" + IntegerToString(r) + (dot ? "D" : "R");
+   if(StringFind(g_rings, res + ",") >= 0) return(res);
+   int    n = 2 * r + 5;
+   double c = (n - 1) / 2.0;
+   uint   px[];
+   ArrayResize(px, n * n);
+   for(int y = 0; y < n; y++)
+      for(int x = 0; x < n; x++)
+        {
+         double d = MathSqrt((x - c) * (x - c) + (y - c) * (y - c));
+         double edge = MathMin(1.0, MathMax(0.0, (dot ? 1.0 : 1.3) + 0.5 - MathAbs(d - r))), body = MathMin(1.0, MathMax(0.0, r + 0.5 - d)) * (dot ? 1.0 : 0.32) * (1.0 - edge);
+         double a = edge + body;
+         if(a <= 0.004) { px[y * n + x] = 0; continue; }
+         double er = dot ? 255 : 217, eg = dot ? 255 : 213, eb = dot ? 255 : 234, br = dot ? 15 : 168, bg = dot ? 17 : 85, bb = dot ? 21 : 15;
+         uint   A = (uint)MathRound(a * 255), R = (uint)MathRound((er * edge + br * body) / a), G = (uint)MathRound((eg * edge + bg * body) / a), B = (uint)MathRound((eb * edge + bb * body) / a);
+         px[y * n + x] = (A << 24) | (R << 16) | (G << 8) | B;
+        }
+   if(!ResourceCreate(res, px, n, n, 0, 0, 0, COLOR_FORMAT_ARGB_NORMALIZE)) { Print("MEEGO AI EA: circle picture failed, error ", GetLastError()); return(""); }
+   g_rings += res + ",";
+   return(res);
+  }
+void PatRing(string id, datetime t, double v, int r, bool dot)
+  {
+   string n = PT + id, img = PatRingImage(r, dot);
+   if(img == "" || !ObjectCreate(g_pc, n, OBJ_BITMAP, 0, t, v)) return;
+   ObjectSetString(g_pc, n, OBJPROP_BMPFILE, img);
+   ObjectSetInteger(g_pc, n, OBJPROP_ANCHOR, ANCHOR_CENTER);
+   ObjectSetInteger(g_pc, n, OBJPROP_BACK, false);
+   ObjectSetInteger(g_pc, n, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(g_pc, n, OBJPROP_HIDDEN, true);
+  }
+// Two points "t,v;t,v" as candle, price, candle, price; false = no candles yet
+bool PatTwo(string txt, ENUM_TIMEFRAMES tf, double &out[])
+  {
+   string a[], f[], g[];
+   ArrayResize(out, 4);
+   if(StringSplit(txt, ';', a) < 2 || StringSplit(a[0], ',', f) < 2 || StringSplit(a[1], ',', g) < 2) return(false);
+   out[0] = PatBar(tf, StringToInteger(f[0]));
+   out[1] = StringToDouble(f[1]);
+   out[2] = PatBar(tf, StringToInteger(g[0]));
+   out[3] = StringToDouble(g[1]);
+   return(out[0] >= 0 && out[2] >= 0);
+  }
+// The price of the line at candle b (below 0 = in the future)
+double PatOn(double &q[], int b) { return(q[0] == q[2] ? q[1] : q[1] + (q[3] - q[1]) * (q[0] - b) / (q[0] - q[2])); }
+
+// The window's look: the colours of the bot's picture
+void PatLook()
+  {
+   ChartSetInteger(g_pc, CHART_MODE, CHART_CANDLES);
+   ChartSetInteger(g_pc, CHART_FOREGROUND, false);
+   ChartSetInteger(g_pc, CHART_COLOR_BACKGROUND, C'15,17,21');
+   ChartSetInteger(g_pc, CHART_COLOR_FOREGROUND, C'124,132,146');
+   ChartSetInteger(g_pc, CHART_COLOR_GRID, C'27,31,39');
+   ChartSetInteger(g_pc, CHART_COLOR_CHART_UP, C'38,166,154');
+   ChartSetInteger(g_pc, CHART_COLOR_CANDLE_BULL, C'38,166,154');
+   ChartSetInteger(g_pc, CHART_COLOR_CHART_DOWN, C'239,83,80');
+   ChartSetInteger(g_pc, CHART_COLOR_CANDLE_BEAR, C'239,83,80');
+   ChartSetInteger(g_pc, CHART_COLOR_CHART_LINE, C'201,206,216');
+   ChartSetInteger(g_pc, CHART_COLOR_BID, C'124,132,146');
+   ChartSetInteger(g_pc, CHART_SHOW_VOLUMES, CHART_VOLUME_HIDE);
+   ChartSetInteger(g_pc, CHART_SHOW_ONE_CLICK, false);
+   ChartSetInteger(g_pc, CHART_SHOW_TRADE_LEVELS, false);
+   ChartSetInteger(g_pc, CHART_SHOW_OHLC, false);
+   ChartSetInteger(g_pc, CHART_AUTOSCROLL, true);
+   ChartSetInteger(g_pc, CHART_SHIFT, true);
+  }
+bool PatWindow(bool open, int tf)
+  {
+   if(g_pc > 0 && ObjectFind(g_pc, PT_OWN) >= 0) return(true);
+   g_pc = 0;
+   if(g_ptLooked && !open) return(false);
+   g_ptLooked = true;
+   for(long id = ChartFirst(); id >= 0; id = ChartNext(id))       // the window of before a restart
+      if(id != ChartID() && ObjectFind(id, PT_OWN) >= 0) { g_pc = id; PatLook(); return(true); }
+   if(!open) return(false);
+   long nw = ChartOpen(g_sym, PatTf(tf));
+   if(nw <= 0) { Print("MEEGO AI EA: the pattern window did not open, error ", GetLastError()); return(false); }
+   g_pc = nw;
+   PatLook();
+   ObjectCreate(g_pc, PT_OWN, OBJ_LABEL, 0, 0, 0);
+   ObjectSetString(g_pc, PT_OWN, OBJPROP_TEXT, " ");
+   ObjectSetInteger(g_pc, PT_OWN, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(g_pc, PT_OWN, OBJPROP_HIDDEN, true);
+   ChartSetInteger(0, CHART_BRING_TO_TOP, true);                 // the chart with the setup stays in front
+   return(true);
+  }
+// Zoom and price range so the whole pattern, and its target when it is near enough, fits in the window
+bool PatFit(Pat &p, int w)
+  {
+   ENUM_TIMEFRAMES tf = PatTf(p.tf);
+   string a[], f[];
+   if(StringSplit(p.path, ';', a) < 2 || StringSplit(a[0], ',', f) < 2) return(false);
+   int first = PatBar(tf, StringToInteger(f[0])), have = Bars(g_sym, tf);
+   if(first < 0 || have <= first) return(false);
+   int bars = (int)MathMin(have, first + 1 + MathMax(8, MathRound(first * 0.15))), room = (int)MathRound(p.ahead * 1.25) + 2, s = 5;
+   while(s > 0 && (bars + room) * (1 << s) > w) s--;
+   double hi = 0, lo = 0;
+   for(int j = 0; j < bars; j++)
+     {
+      double x = iHigh(g_sym, tf, j), y = iLow(g_sym, tf, j);
+      if(x <= 0 || y <= 0) return(false);
+      if(hi == 0 || x > hi) hi = x;
+      if(lo == 0 || y < lo) lo = y;
+     }
+   if(MathMax(hi, p.target) - MathMin(lo, p.target) <= (hi - lo) * 1.7) { hi = MathMax(hi, p.target); lo = MathMin(lo, p.target); }
+   double r = hi - lo;
+   g_ptHi = hi + r * 0.26;                                       // room for the title
+   g_ptLo = lo - r * 0.12;
+   ChartSetInteger(g_pc, CHART_SCALE, s);
+   ChartSetDouble(g_pc, CHART_SHIFT_SIZE, MathMin(50.0, MathMax(10.0, 100.0 * room * (1 << s) / w)));
+   ChartSetInteger(g_pc, CHART_SCALEFIX, true);
+   if(g_ptHi > ChartGetDouble(g_pc, CHART_FIXED_MIN)) { ChartSetDouble(g_pc, CHART_FIXED_MAX, g_ptHi); ChartSetDouble(g_pc, CHART_FIXED_MIN, g_ptLo); }
+   else { ChartSetDouble(g_pc, CHART_FIXED_MIN, g_ptLo); ChartSetDouble(g_pc, CHART_FIXED_MAX, g_ptHi); }
+   ChartNavigate(g_pc, CHART_END, 0);
+   return(true);
+  }
+bool PatDraw(Pat &p, string state, string also, double hi, double lo, int w, int h, int scale)
+  {
+   ENUM_TIMEFRAMES tf = PatTf(p.tf);
+   color  ink = p.dir > 0 ? C'52,211,166' : C'255,107,104', yellow = C'245,197,66', pale = C'217,213,234', bg = C'15,17,21';
+   double pxv = (hi - lo) / h, pxb = 1 << scale;                 // price per pixel, pixels per candle
+   string a[], f[], q[];
+   int    n = StringSplit(p.path, ';', a), m = StringSplit(p.rings, ';', q);
+   int    b[], dot[], rb[], rt[];
+   double v[], on[], rv[], neck[], side[];
+   string word[];
+   ArrayResize(b, n); ArrayResize(dot, n); ArrayResize(v, n); ArrayResize(on, n);
+   ArrayResize(rb, m); ArrayResize(rt, m); ArrayResize(rv, m); ArrayResize(word, m);
+   for(int i = 0; i < n; i++)
+     {
+      if(StringSplit(a[i], ',', f) < 5) return(false);
+      v[i]   = StringToDouble(f[1]);
+      on[i]  = StringToDouble(f[2]);
+      dot[i] = (int)StringToInteger(f[4]);
+      b[i]   = PatSwing(tf, StringToInteger(f[0]), v[i], (int)StringToInteger(f[3]));
+      if(b[i] < 0) return(false);
+     }
+   for(int i = 0; i < m; i++)
+     {
+      if(StringSplit(q[i], ',', f) < 4) return(false);
+      rv[i]   = StringToDouble(f[1]);
+      rt[i]   = (int)StringToInteger(f[2]);
+      word[i] = f[3];
+      rb[i]   = PatSwing(tf, StringToInteger(f[0]), rv[i], rt[i]);
+      if(rb[i] < 0) return(false);
+     }
+   if(!PatTwo(p.neck, tf, neck)) return(false);
+   bool two = (p.side != "");
+   if(two && !PatTwo(p.side, tf, side)) return(false);
+   bool live = (state != "TARGET HIT" && state != "FAILED");
+   ObjectsDeleteAll(g_pc, PT);
+   ArrayResize(g_box, 0);
+
+   // the inside, behind the candles
+   if(p.fill == 1)
+      for(int i = 0; i < n - 1; i++)
+        {
+         color    c = Mix(ink, bg, 0.15);
+         datetime t1 = PatTime(tf, b[i]), t2 = PatTime(tf, b[i + 1]);
+         double   d1 = v[i] - on[i], d2 = v[i + 1] - on[i + 1];
+         string   k = IntegerToString(i);
+         if(d1 * d2 >= 0)
+           {
+            PatTri("A" + k, t1, v[i], t2, v[i + 1], t1, on[i], c);
+            PatTri("B" + k, t2, v[i + 1], t1, on[i], t2, on[i + 1], c);
+            continue;
+           }
+         int      bx = (int)MathRound(b[i] + (b[i + 1] - b[i]) * d1 / (d1 - d2));   // the outline goes through the line here
+         datetime tx = PatTime(tf, bx);
+         double   vx = PatOn(neck, bx);
+         PatTri("A" + k, t1, v[i], t1, on[i], tx, vx, c);
+         PatTri("B" + k, t2, v[i + 1], t2, on[i + 1], tx, vx, c);
+        }
+   if(p.fill == 2 && two)
+     {
+      color    c = Mix(ink, bg, 0.12);
+      datetime n0 = PatTime(tf, (int)neck[0]), s0 = PatTime(tf, (int)side[0]), s1 = PatTime(tf, (int)side[2]);
+      double   e = PatOn(neck, (int)side[2]);
+      PatTri("A", n0, neck[1], s0, side[1], s1, side[3], c);
+      PatTri("B", n0, neck[1], s1, side[3], s1, e, c);
+     }
+   // the line that matters (and the other line), then the outline
+   double now = PatOn(neck, 0), endv = PatOn(neck, -p.ahead);
+   PatLine("NECK", PatTime(tf, (int)neck[0]), neck[1], PatTime(tf, -p.ahead), endv, yellow, 1, STYLE_DASH);
+   if(two) PatLine("SIDE", PatTime(tf, (int)side[0]), side[1], PatTime(tf, (int)side[2]), side[3], yellow, 1, STYLE_DASH);
+   for(int i = 0; i < n - 1; i++) PatLine("O" + IntegerToString(i), PatTime(tf, b[i]), v[i], PatTime(tf, b[i + 1]), v[i + 1], clrWhite, 2, STYLE_SOLID);
+   if(StringFind(p.name, "SHOULDERS") >= 0 && m >= 3) PatLine("SH", PatTime(tf, rb[0]), rv[0], PatTime(tf, rb[2]), rv[2], pale, 1, STYLE_SOLID);
+   // the circles, their names above or below every candle they cover
+   double near = 1e9;
+   for(int i = 0; i < m; i++)
+      for(int j = i + 1; j < m; j++) near = MathMin(near, MathSqrt(MathPow((rb[i] - rb[j]) * pxb, 2) + MathPow((rv[i] - rv[j]) / pxv, 2)));
+   int r = (int)MathRound(MathMax(8.0, MathMin(m > 0 && word[0] != "" ? 21.0 : 14.0, near * 0.46)));
+   for(int i = 0; i < n; i++) if(dot[i] == 1) PatRing("D" + IntegerToString(i), PatTime(tf, b[i]), v[i], 4, true);
+   for(int i = 0; i < m; i++)
+     {
+      double sign = rt[i] == 1 ? 1.0 : -1.0;
+      PatRing("R" + IntegerToString(i), PatTime(tf, rb[i]), rv[i] - sign * 0.3 * r * pxv, r, false);
+      int at = ArraySize(g_box);
+      ArrayResize(g_box, at + 4);                                // no word on a circle
+      g_box[at] = -rb[i] * pxb - r - 1;
+      g_box[at + 1] = -rb[i] * pxb + r + 1;
+      g_box[at + 2] = rv[i] / pxv - sign * 0.3 * r - r - 1;
+      g_box[at + 3] = rv[i] / pxv - sign * 0.3 * r + r + 1;
+      if(word[i] == "") continue;
+      int    half = (int)MathCeil(StringLen(word[i]) * 4.5 / pxb);
+      double x = rv[i] + sign * (0.7 * r + 3) * pxv;
+      for(int j = (int)MathMax(0, rb[i] - half); j <= rb[i] + half; j++)
+        {
+         double z = rt[i] == 1 ? iHigh(g_sym, tf, j) : iLow(g_sym, tf, j);
+         if(z > 0) x = rt[i] == 1 ? MathMax(x, z + 3 * pxv) : MathMin(x, z - 3 * pxv);
+        }
+      PatFree(rb[i], x, StringLen(word[i]), rt[i] == 1 ? ANCHOR_LOWER : ANCHOR_UPPER, pxb, pxv);
+      PatWord("W" + IntegerToString(i), PatTime(tf, rb[i]), x, word[i], clrWhite, 9, rt[i] == 1 ? ANCHOR_LOWER : ANCHOR_UPPER);
+     }
+   // the break and the retest candle
+   int bb = p.brk > 0 ? PatBar(tf, p.brk) : -1, bt = p.ret > 0 ? PatBar(tf, p.ret) : -1;
+   for(int i = 0; i < 2; i++)
+     {
+      int j = i == 0 ? bb : bt;
+      if(j < 0) continue;
+      double x = (p.dir > 0 ? iLow(g_sym, tf, j) : iHigh(g_sym, tf, j)) - p.dir * 4 * pxv, y = x - p.dir * 15 * pxv;
+      ENUM_ANCHOR_POINT an = p.dir > 0 ? ANCHOR_UPPER : ANCHOR_LOWER;
+      if(i == 0 && bt >= 0 && (bb - bt) * pxb < 14) continue;     // the retest right beside it: one arrow
+      PatFree(j, x, 1, an, pxb, pxv);
+      PatWord(i == 0 ? "BA" : "TA", PatTime(tf, j), x, ShortToString((ushort)(p.dir > 0 ? 0x25B2 : 0x25BC)), ink, 9, an);
+      if(i == 0 && bt >= 0 && (bb - bt) * pxb < 62) continue;     // no room for both words
+      int tries = 0;
+      while(!PatFree(j, y, i == 0 ? 5 : 6, an, pxb, pxv) && tries++ < 25) y -= p.dir * 4 * pxv;   // clear of the circles and the other words
+      PatWord(i == 0 ? "BT" : "TT", PatTime(tf, j), y, i == 0 ? "BREAK" : "RETEST", ink, 9, an);
+     }
+   // where price is heading: from the line to the target, dashed while the pattern is still forming
+   double tv = MathMax(lo + (hi - lo) * 0.05, MathMin(hi - (hi - lo) * 0.16, p.target));
+   string tg = (state == "FORMING" ? "IF CONFIRMED " : "TARGET ") + DoubleToString(p.target, 2) + (state == "TARGET HIT" ? " HIT" : "");
+   datetime te = PatTime(tf, -p.ahead);
+   if(live)
+     {
+      string an = PT + "ARROW";
+      if(ObjectCreate(g_pc, an, OBJ_ARROWED_LINE, 0, PatTime(tf, -1), now, te, tv)) PatStyle(an, ink, state == "FORMING" ? 1 : 3, state == "FORMING" ? STYLE_DASH : STYLE_SOLID, false);
+     }
+   PatFree(-p.ahead, tv + p.dir * 7 * pxv, StringLen(tg), p.dir > 0 ? ANCHOR_RIGHT_LOWER : ANCHOR_RIGHT_UPPER, pxb, pxv);
+   if(state != "FAILED") PatWord("TG", te, tv + p.dir * 7 * pxv, tg, ink, 9, p.dir > 0 ? ANCHOR_RIGHT_LOWER : ANCHOR_RIGHT_UPPER);
+   for(int i = 0; i < 2; i++)                                    // the line's price: on the side away from the target, else on the other side, else not at all
+     {
+      double y = endv + (i == 0 ? -p.dir : p.dir) * 4 * pxv;
+      ENUM_ANCHOR_POINT an = y > endv ? ANCHOR_RIGHT_LOWER : ANCHOR_RIGHT_UPPER;
+      if(y > hi - 66 * pxv || y < lo + 16 * pxv || !PatFree(-p.ahead, y, 7, an, pxb, pxv)) continue;
+      PatWord("NV", te, y, DoubleToString(now, 2), yellow, 9, an);
+      break;
+     }
+   // the name, the timeframe and how it stands
+   string sub = "XAUUSD " + PatTfName(p.tf) + " - " + (p.dir > 0 ? "bullish " : "bearish ") + p.type + " pattern - MEEGO AI", bgn = PT + "N0";
+   if(ObjectCreate(g_pc, bgn, OBJ_RECTANGLE_LABEL, 0, 0, 0))
+     {
+      ObjectSetInteger(g_pc, bgn, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+      ObjectSetInteger(g_pc, bgn, OBJPROP_XDISTANCE, 6);
+      ObjectSetInteger(g_pc, bgn, OBJPROP_YDISTANCE, 16);
+      ObjectSetInteger(g_pc, bgn, OBJPROP_XSIZE, (int)MathMax(StringLen(p.name) * 15, StringLen(sub) * 6.2) + 14);
+      ObjectSetInteger(g_pc, bgn, OBJPROP_YSIZE, also != "" ? 68 : 52);
+      ObjectSetInteger(g_pc, bgn, OBJPROP_BGCOLOR, bg);
+      ObjectSetInteger(g_pc, bgn, OBJPROP_BORDER_TYPE, BORDER_FLAT);
+      PatStyle(bgn, bg, 1, STYLE_SOLID, false);
+     }
+   PatLabel("N1", 20, p.name, clrWhite, 16, "Arial Bold");
+   PatLabel("N2", 48, sub, C'201,206,216', 9, "Arial");
+   if(also != "") PatLabel("N3", 66, "Also: " + also, C'124,132,146', 8, "Arial");
+   if(state == "FORMING") PatBadge(state, yellow, C'42,47,58');
+   else if(state == "FAILED") PatBadge(state, C'201,206,216', C'42,47,58');
+   else PatBadge(state, bg, state == "TARGET HIT" ? C'52,211,166' : ink);
+   ChartRedraw(g_pc);
+   return(true);
+  }
+// Every 2 seconds and after every check of the feed. Draws only when something changed
+void DrawPattern()
+  {
+   g_ptAt = GetTickCount64();
+   if(!InpDrawPattern || MQLInfoInteger(MQL_TESTER)) return;
+   int nw = -1, n = ArraySize(g_pat);
+   for(int i = 0; i < n; i++) if(nw < 0 || g_pat[i].at > g_pat[nw].at || (g_pat[i].at == g_pat[nw].at && g_pat[i].tf > g_pat[nw].tf)) nw = i;
+   string st = nw >= 0 ? PatState(g_pat[nw]) : "";
+   g_ptHead = nw < 0 ? "" : "\nPATTERN: " + g_pat[nw].name + " " + PatTfName(g_pat[nw].tf) + " " + st + " | target " + DoubleToString(g_pat[nw].target, 2);
+   bool fresh = (nw >= 0 && (!GlobalVariableCheck("MEEGO_PT") || (double)g_pat[nw].at > GlobalVariableGet("MEEGO_PT")));
+   if(fresh) GlobalVariableSet("MEEGO_PT", (double)g_pat[nw].at);
+   if(!PatWindow(fresh, nw >= 0 ? g_pat[nw].tf : 60)) return;
+   if(ChartGetString(g_pc, CHART_EXPERT_NAME) != "")              // a template put an EA in the new window: never two of them
+     {
+      Print("MEEGO AI EA: closed the pattern window, your default template starts an EA in every new chart");
+      ChartClose(g_pc);
+      g_pc = 0;
+      return;
+     }
+   if(fresh)
+     {
+      if(ChartSymbol(g_pc) != g_sym || ChartPeriod(g_pc) != PatTf(g_pat[nw].tf)) ChartSetSymbolPeriod(g_pc, g_sym, PatTf(g_pat[nw].tf));
+      g_ptSig = "";
+      g_ptFit = "";
+     }
+   ENUM_TIMEFRAMES tf = ChartPeriod(g_pc);
+   int    k = -1, more = 0;
+   string also = "";
+   for(int i = 0; i < n; i++)
+     {
+      if(PatTf(g_pat[i].tf) == tf && ChartSymbol(g_pc) == g_sym) k = i;
+      else if(more++ < 3) also += (also == "" ? "" : ", ") + PatTfName(g_pat[i].tf) + " " + g_pat[i].name;
+     }
+   if(k < 0)
+     {
+      if(g_ptSig != "none") { ObjectsDeleteAll(g_pc, PT); ChartSetInteger(g_pc, CHART_SCALEFIX, false); ChartRedraw(g_pc); }
+      g_ptSig = "none";
+      g_ptFit = "";
+      return;
+     }
+   int    w = (int)ChartGetInteger(g_pc, CHART_WIDTH_IN_PIXELS), h = (int)ChartGetInteger(g_pc, CHART_HEIGHT_IN_PIXELS);
+   double bid = SymbolInfoDouble(g_sym, SYMBOL_BID);
+   if(w < 100) w = 900;
+   if(h < 100) h = 500;
+   string fit = g_pat[k].line + "|" + IntegerToString(w);
+   if(fit != g_ptFit || (bid > 0 && (bid > g_ptHi || bid < g_ptLo)))
+     {
+      if(!PatFit(g_pat[k], w)) return;                           // the candles are still loading: again in 2 seconds
+      g_ptFit = fit;
+     }
+   bool   fixed = (bool)ChartGetInteger(g_pc, CHART_SCALEFIX);
+   double hi = ChartGetDouble(g_pc, fixed ? CHART_FIXED_MAX : CHART_PRICE_MAX), lo = ChartGetDouble(g_pc, fixed ? CHART_FIXED_MIN : CHART_PRICE_MIN);
+   if(hi <= lo) { hi = g_ptHi; lo = g_ptLo; }
+   int    scale = (int)ChartGetInteger(g_pc, CHART_SCALE);
+   string state = PatState(g_pat[k]), sig = fit + "|" + state + "|" + also + "|" + IntegerToString((long)iTime(g_sym, tf, 0)) + "|" + IntegerToString(h) + "|" + IntegerToString(scale) + "|" + DoubleToString(hi, 2) + "|" + DoubleToString(lo, 2);
+   if(sig == g_ptSig) return;
+   if(PatDraw(g_pat[k], state, also, hi, lo, w, h, scale)) g_ptSig = sig;
+  }
+
 string TfName(int m) { return(m >= 1440 ? "D1" : m >= 60 ? "H" + IntegerToString(m / 60) : "M" + IntegerToString(m)); }
 // The bot's zone map: S&D zones as faint boxes, SNR levels as dotted lines (red above price = resistance, blue below = support)
 void DrawMap()
@@ -844,7 +1361,7 @@ void DrawMap()
       for(int i = 0; i < ArraySize(g_mz); i++)
         {
          string nm = "MEEGO_M_Z" + IntegerToString(i), t = "S&D " + TfName(g_mz[i].tf) + (g_mz[i].dir > 0 ? " demand " : " supply ") + DoubleToString(g_mz[i].lo, 2) + " - " + DoubleToString(g_mz[i].hi, 2);
-         datetime t1 = (datetime)(g_mz[i].t / 1000 + off), t2 = TimeCurrent() + LabelBars() * PeriodSeconds();
+         datetime t1 = (datetime)(g_mz[i].t / 1000 + off), t2 = BoxEnd();
          ObjectCreate(0, nm, OBJ_RECTANGLE, 0, t1, g_mz[i].hi, t2, g_mz[i].lo);
          ObjectSetInteger(0, nm, OBJPROP_FILL, true);
          ObjectSetInteger(0, nm, OBJPROP_BACK, true);
@@ -926,7 +1443,7 @@ bool ZoneValid(Sig &s)
 // Instant zone signals: one more layer at market each time the price is InpLayerStepPips deeper than the last layer, while still in the zone
 void AddLayers()
   {
-   if(!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) || !MQLInfoInteger(MQL_TRADE_ALLOWED)) return;
+   if(!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) || !MQLInfoInteger(MQL_TRADE_ALLOWED) || Quiet()) return;
    int dg = (int)SymbolInfoInteger(g_sym, SYMBOL_DIGITS);
    for(int i = 0; i < ArraySize(g_sigs); i++)
      {
@@ -961,16 +1478,39 @@ void AddLayers()
      }
   }
 
-// Algo trading on, and no failed order in the last 20 seconds
+// Is gold trading? Seen from the broker's prices, not from a clock: no new price for 2 minutes = closed (night break, weekend, holiday)
+void WatchTick()
+  {
+   MqlTick k;
+   if(!SymbolInfoTick(g_sym, k) || k.time_msc == g_tickMs) return;
+   if(g_tickMs != 0) g_tickAt = GetTickCount64();      // the first one after the start can be Friday's last price
+   g_tickMs = k.time_msc;
+  }
+bool Quiet() { return(g_tickAt == 0 || GetTickCount64() - g_tickAt > 120000); }
+// After a try that opened nothing: again in 20 seconds; market closed 2 minutes; not enough money 15 minutes, sooner when there is clearly more free margin
+void Hold(Sig &s)
+  {
+   int wait = g_failRc == TRADE_RETCODE_NO_MONEY ? 900 : g_failRc == TRADE_RETCODE_MARKET_CLOSED ? 120 : 20;
+   GlobalVariableSet("MEEGO_T_" + s.id8, (double)TimeLocal() + wait);
+   if(g_failRc == TRADE_RETCODE_NO_MONEY)
+     {
+      GlobalVariableSet("MEEGO_F_" + s.id8, AccountInfoDouble(ACCOUNT_MARGIN_FREE));
+      Print("MEEGO AI EA: not enough money for ", s.id8, ", next try in 15 minutes");
+     }
+   else GlobalVariableDel("MEEGO_F_" + s.id8);
+  }
+// Algo trading on, gold is open, and no pause after a refused order
 bool TradeOk(Sig &s)
   {
-   if(!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) || !MQLInfoInteger(MQL_TRADE_ALLOWED)) return(false);
-   return(!GlobalVariableCheck("MEEGO_T_" + s.id8) || TimeLocal() - (datetime)GlobalVariableGet("MEEGO_T_" + s.id8) >= 20);
+   if(!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) || !MQLInfoInteger(MQL_TRADE_ALLOWED) || Quiet()) return(false);
+   if(!GlobalVariableCheck("MEEGO_T_" + s.id8) || (double)TimeLocal() >= GlobalVariableGet("MEEGO_T_" + s.id8)) return(true);
+   return(GlobalVariableCheck("MEEGO_F_" + s.id8) && AccountInfoDouble(ACCOUNT_MARGIN_FREE) > 1.2 * GlobalVariableGet("MEEGO_F_" + s.id8));
   }
 // Entries and trade management, every second
 void Work()
   {
    g_work = GetTickCount64();
+   WatchTick();
    ManageBE();
    if(TimeLocal() - g_fetched > 120) return;      // no fresh signals: manage only
    AddLayers();
@@ -992,7 +1532,7 @@ void Work()
             double mk = s.dir > 0 ? SymbolInfoDouble(g_sym, SYMBOL_ASK) : SymbolInfoDouble(g_sym, SYMBOL_BID), edge = s.dir > 0 ? s.zHi : s.zLo;
             if(!InpLimitOrders || pendingLimit || (mk - edge) * s.dir <= 0 || open >= InpMaxSignals || !TradeOk(s)) continue;
             if(OpenSignal(s, edge)) { open++; Print("MEEGO AI EA: limit orders at the zone edge ", DoubleToString(edge, 2), " for ", s.id8); }
-            else GlobalVariableSet("MEEGO_T_" + s.id8, (double)TimeLocal());
+            else Hold(s);
             continue;
            }
         }
@@ -1008,7 +1548,7 @@ void Work()
         }
       if(open >= InpMaxSignals || !TradeOk(s)) continue;
       if(OpenSignal(s)) open++;
-      else GlobalVariableSet("MEEGO_T_" + s.id8, (double)TimeLocal());
+      else Hold(s);
      }
   }
 
@@ -1084,8 +1624,10 @@ void SendData()
 void OnTimer()
   {
    ulong now = GetTickCount64();
+   WatchTick();
    if(g_polled == 0 || now - g_polled >= (ulong)MathMax(10, InpPollSec) * 1000) { g_polled = now; Poll(); return; }
    if(g_fast > 0 && now - g_px >= (ulong)g_fast * 1000) SendPrice();
+   if(now - g_ptAt >= 2000) DrawPattern();
    if(g_ok) Header();
   }
 // Only this broker's price, for the running pips in Telegram. Never touches a trade.
@@ -1148,11 +1690,21 @@ void Poll()
    ArrayResize(g_sigs, 0);
    ArrayResize(g_mz, 0);
    ArrayResize(g_ml, 0);
+   ArrayResize(g_pat, 0);
    for(int i = 1; i < n; i++)
      {
       string line = lines[i];
       StringTrimRight(line);
       if(StringFind(line, "F|") == 0) { g_fast = FastSec(line); g_px = GetTickCount64(); continue; }
+      if(StringFind(line, "P|") == 0)
+        {
+         Pat pt;
+         if(!ParsePat(line, pt)) continue;
+         int k = ArraySize(g_pat);
+         ArrayResize(g_pat, k + 1);
+         g_pat[k] = pt;
+         continue;
+        }
       if(StringFind(line, "Z|") == 0 || StringFind(line, "L|") == 0)
         {
          string f[];
@@ -1182,6 +1734,7 @@ void Poll()
    DrawZones();
    DrawPlans();
    DrawMap();
+   DrawPattern();
    SendData();
    int waiting = 0;
    int sopWait = 0;
@@ -1194,6 +1747,6 @@ void Poll()
 void Header()
   {
    string lotTxt = InpFixedLot > 0 ? IntegerToString(InpLayers) + " x " + DoubleToString(InpFixedLot, 2) + " lot" : "risk " + DoubleToString(InpRiskPct, 2) + "%";
-   Comment("MEEGO AI EA 1.42 (" + g_sym + ", " + lotTxt + (TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED) ? "" : ", ALGO TRADING IS OFF") + "): " + g_status + TradingText() + (g_admin && InpSendData ? "\nPrices to the bot: " + g_data + (g_fast > 0 ? " - live every " + IntegerToString(g_fast) + " s" : "") : ""));
+   Comment("MEEGO AI EA 1.43 (" + g_sym + ", " + lotTxt + (TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED) ? "" : ", ALGO TRADING IS OFF") + "): " + g_status + (Quiet() && GetTickCount64() - g_startAt > 120000 ? " - gold is closed, orders wait" : "") + TradingText() + g_ptHead + (g_admin && InpSendData ? "\nPrices to the bot: " + g_data + (g_fast > 0 ? " - live every " + IntegerToString(g_fast) + " s" : "") : ""));
   }
 //+------------------------------------------------------------------+

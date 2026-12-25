@@ -3362,6 +3362,7 @@ async function eaFeed(key, q) {
       const levels = [...near(ls, (l) => l[1] > P, (l) => l[1], MAP_LINES), ...near(ls, (l) => l[1] < P, (l) => l[1], MAP_LINES)];
       extra = [...zones.map((z) => ["Z", ...z].join("|")), ...levels.map((l) => ["L", ...l].join("|"))];
     }
+    extra.push(...patternLines(cfg)); // the chart patterns the bot sent, drawn in a chart window of their own (EA 1.43)
   }
   return txt([`OK|${Date.now()}|${a.admin ? "ADMIN" : a.tier}`, ...lines, ...extra].join("\n"));
 }
@@ -4166,12 +4167,50 @@ function findPattern(c, P = PAT) {
   if (best && best.brk >= 0) { const i = patRetest(c, best); if (i > 0) Object.assign(best, { retest: i, retestCandle: candleName(c, i, best.dir), age: n - i }); }
   return best;
 }
-// The chart with the pattern drawn over it: straight lines from swing to swing, the inside shaded, the line that matters, names
-function patternSvg(c, q, tf) {
+// The shape of a pattern, for the picture and for the EA: the outline's points, the first candle shown, the room on the right, the points with a circle
+function patShape(c, q) {
   const end = c.length - 1, pts = q.pts.map((z) => [z.i, z.v]), d = q.dir;
   // a reversal starts where price came through the line, not far away at the previous swing
   if (q.type === "reversal" && !/WEDGE/.test(q.name)) { let i = q.pts[1].i; while (i > q.pts[0].i && (d < 0 ? c[i].l > q.lineAt(i) : c[i].h < q.lineAt(i))) i--; pts[0] = [i, q.lineAt(i)]; }
-  const span = end - pts[0][0], from = Math.max(0, pts[0][0] - Math.max(8, Math.round(span * 0.15))), list = c.slice(from), W = 1000, H = 600, L = 14, R = 96, T = 92, B = 50, n = list.length, slots = n + Math.max(10, Math.round(n * 0.16));
+  const span = end - pts[0][0], from = Math.max(0, pts[0][0] - Math.max(8, Math.round(span * 0.15))), n = c.length - from, slots = n + Math.max(10, Math.round(n * 0.16));
+  // circles on the tops / bottoms of the pattern (admin, 24 Dec 2026): the named points, or every touch of the lines
+  const ringAt = q.tags.length ? q.tags.map(([j]) => j) : q.pts.map((_, j) => j).filter((j) => j > 0 || /WEDGE/.test(q.name));
+  return { end, pts, from, n, slots, nx: end + Math.round((slots - n) * 0.8), stopAt: q.brk >= 0 ? q.brk : end, ringAt };
+}
+// The same drawing as one line of text, so the EA draws it on an MT5 chart (admin, 25 Dec 2026). Times: seconds UTC, the start of the candle.
+// P|sent|tf|dir|state F C R|name|type|target|stop|last candle|candles ahead|line t,v;t,v|other line t,v;t,v|outline t,v,line,top 1 low 0 none -1,dot;...|circles t,v,top,word;...|break|retest|fill 1 outline 2 between the lines
+function patternEa(c, q, tf, at) {
+  const { end, pts, nx, stopAt, ringAt } = patShape(c, q), T = (i) => Math.round(c[i].t / 1000), f = (v) => String(+Number(v).toFixed(2)), L = (i) => f(q.lineAt(i)), out = [];
+  const add = (i, v, top, dot) => out.push([T(i), f(v), L(i), top, dot].join(",")), P = pts.concat([[stopAt, c[stopAt].c]]);
+  P.forEach(([i, v], j) => {
+    if (q.round && (j === 1 || j === 2)) { // a cup is round: the picture's curve, in sixteen steps
+      const [u, w] = P[j - 1], g = (i - u) * 0.55, h = (v - w) * 0.55, a = j === 1 ? [u, w + h] : [u + g, w], b = j === 1 ? [i - g, v] : [i, v - h];
+      for (let k = 1; k < 16; k++) { const t = k / 16, z = 1 - t, at3 = (x) => z ** 3 * [u, w][x] + 3 * z * z * t * a[x] + 3 * z * t * t * b[x] + t ** 3 * [i, v][x]; add(Math.round(at3(0)), at3(1), -1, 0); }
+    }
+    const swing = j < q.pts.length && i === q.pts[j].i && v === q.pts[j].v;
+    add(i, v, swing ? (q.pts[j].top ? 1 : 0) : -1, j < q.pts.length && !ringAt.includes(j) ? 1 : 0);
+  });
+  const names = Object.fromEntries(q.tags), two = (a, fn, b) => `${T(a)},${f(fn(a))};${T(b)},${f(fn(b))}`;
+  return ["P", Math.round(at / 1000), tf, q.dir, q.retest ? "R" : q.brk >= 0 ? "C" : "F", q.name, q.type, f(q.target), f(q.stop), T(end), nx - end, two(q.lineFrom, q.lineAt, end), q.side ? two(q.sideFrom, q.side, stopAt) : "",
+    out.join(";"), ringAt.map((j) => [T(q.pts[j].i), f(q.pts[j].v), q.pts[j].top ? 1 : 0, names[j] || ""].join(",")).join(";"), q.brk >= 0 ? T(q.brk) : 0, q.retest ? T(q.retest) : 0, q.side ? 2 : q.type === "reversal" || q.round ? 1 : 0].join("|");
+}
+// The patterns just sent, one per timeframe, kept for the EA feed
+async function patternSave(found, now = Date.now()) {
+  if (!found.length) return;
+  let m = {};
+  try { m = JSON.parse((await settings()).pattern_ea || "{}"); } catch { m = {}; }
+  for (const [c, q, tf] of found) m[tf] = patternEa(c, q, tf, now);
+  await db.from("app_settings").upsert({ key: "pattern_ea", value: JSON.stringify(m) });
+}
+// What the EA still draws: 60 candles, at least 3 days (a weekend in between)
+function patternLines(cfg, now = Date.now()) {
+  let m = {};
+  try { m = JSON.parse(cfg.pattern_ea || "{}"); } catch { m = {}; }
+  return Object.entries(m).filter(([tf, x]) => now - Number(String(x).split("|")[1]) * 1000 < Math.max(3 * 86400000, 60 * tf * 60000)).map(([, x]) => String(x).replace(/\s*\n\s*/g, " "));
+}
+// The chart with the pattern drawn over it: straight lines from swing to swing, the inside shaded, the line that matters, names
+function patternSvg(c, q, tf) {
+  const { end, pts, from, n, slots, nx, stopAt, ringAt } = patShape(c, q), d = q.dir, list = c.slice(from), W = 1000, H = 600, L = 14, R = 96, T = 92, B = 50;
   const K = { bg: "#0f1115", grid: "#1b1f27", text: "#c9ced8", mut: "#7c8492", up: "#26a69a", dn: "#ef5350", line: "#f5c542" }, ink = d < 0 ? "#ff6b68" : "#34d3a6";
   let hi = Math.max(...list.map((x) => x.h)), lo = Math.min(...list.map((x) => x.l));
   if (Math.max(hi, q.target) - Math.min(lo, q.target) <= (hi - lo) * 1.7) { hi = Math.max(hi, q.target); lo = Math.min(lo, q.target); } // where price is heading, when it fits
@@ -4185,9 +4224,9 @@ function patternSvg(c, q, tf) {
   for (let v = Math.ceil(lo / gs) * gs; v <= hi; v += gs) s += line(L, y(v), W - R, y(v), K.grid, 1) + (Math.abs(y(v) - yl) > 18 ? text(W - R + 8, y(v) + 4, 12, K.mut, f(v)) : "");
   const every = Math.max(1, Math.round(n / 6));
   for (let i = 0; i < n; i += every) { const a = Math.max(36, x(i + from)); s += text(a, H - B + 20, 12, K.mut, hm(list[i].t), 'text-anchor="middle"') + text(a, H - B + 35, 11, K.mut, dm(list[i].t), 'text-anchor="middle"'); }
-  const nx = end + Math.round((slots - n) * 0.8), dash = (i0, fn, i1) => line(x(i0), y(fn(i0)), x(i1), y(fn(i1)), K.line, 2, 'stroke-dasharray="7 5"');
+  const dash = (i0, fn, i1) => line(x(i0), y(fn(i0)), x(i1), y(fn(i1)), K.line, 2, 'stroke-dasharray="7 5"');
   // the outline: straight from swing to swing (a cup is round), up to the break candle or the last price
-  const stopAt = q.brk >= 0 ? q.brk : end, P = pts.concat([[stopAt, c[stopAt].c]]).map(([i, v]) => [x(i), y(v)]);
+  const P = pts.concat([[stopAt, c[stopAt].c]]).map(([i, v]) => [x(i), y(v)]);
   const path = "M" + P[0].join(" ") + P.slice(1).map(([a, b], i) => {
     const [u, w] = P[i], g = (a - u) * 0.55, h = (b - w) * 0.55;
     if (q.round && i === 0) return " C" + [u, w + h, a - g, b, a, b].map((z) => z.toFixed(1)).join(" ");
@@ -4196,8 +4235,8 @@ function patternSvg(c, q, tf) {
   }).join("");
   s += '<path d="' + path + " L" + x(stopAt) + " " + y(q.lineAt(stopAt)) + " L" + x(pts[q.type === "reversal" || q.round ? 0 : 1][0]) + " " + y(q.lineAt(pts[q.type === "reversal" || q.round ? 0 : 1][0])) + ' Z" fill="' + ink + '" fill-opacity="' + (!q.side && (q.type === "reversal" || q.round) ? 0.13 : 0) + '"/>';
   if (q.side) { const a = q.lineFrom, z = stopAt, b = q.sideFrom; s += '<path d="M' + [[a, q.lineAt(a)], [b, q.side(b)], [z, q.side(z)], [z, q.lineAt(z)]].map(([i, v]) => x(i) + " " + y(v)).join(" L") + ' Z" fill="' + ink + '" fill-opacity="0.1"/>'; }
-  // circles on the tops / bottoms of the pattern (admin, 24 Dec 2026): the named points, or every touch of the lines; the fill lies behind the candles
-  const ringAt = (q.tags.length ? q.tags.map(([j]) => j) : q.pts.map((_, j) => j).filter((j) => j > 0 || /WEDGE/.test(q.name))), rx = ringAt.map((j) => [x(q.pts[j].i), y(q.pts[j].v)]);
+  // the circles; their fill lies behind the candles
+  const rx = ringAt.map((j) => [x(q.pts[j].i), y(q.pts[j].v)]);
   let near2 = Infinity; rx.forEach((A, i) => rx.slice(i + 1).forEach((B) => { near2 = Math.min(near2, Math.hypot(A[0] - B[0], A[1] - B[1])); }));
   const rr = +Math.max(9, Math.min(q.tags.length ? 21 : 15, near2 * 0.46)).toFixed(1), rings = ringAt.map((j, i) => ({ j, x: rx[i][0], y: +(rx[i][1] + (q.pts[j].top ? 0.3 : -0.3) * rr).toFixed(1) }));
   for (const o of rings) s += '<circle cx="' + o.x + '" cy="' + o.y + '" r="' + rr + '" fill="#a8550f" fill-opacity="0.45"/>';
@@ -4327,6 +4366,7 @@ async function patternScan(G, all = []) {
   if (!out.length) return;
   for (const k of Object.keys(seen)) if (now - seen[k] > 30 * 86400000) delete seen[k];
   await db.from("app_settings").upsert({ key: "pattern_seen", value: JSON.stringify(seen) }); // before sending, so a slow send is never repeated
+  await patternSave(out, now).catch((e) => console.error("pattern for the EA failed", e));
   const chats = await adminIds();
   for (const [c, q, tf] of out) {
     const sig = await patternSignal(all, c, q, tf, G).catch((e) => { console.error("pattern signal failed", e); return null; });
@@ -4342,6 +4382,7 @@ async function cmdPattern(chatId, opt) {
   }
   const G = sndCandles("XAUUSD", await candles("XAUUSD", "1min"), await candles("XAUUSD", "15min"), await candles("XAUUSD", "1h")), big = await patternBig(), found = PAT_TF.map((tf) => { const c = tf >= 1440 ? big[tf] : G(tf); return [c, c && c.length >= 80 ? findPattern(c) : null, tf]; }).filter((x) => x[1]);
   if (!found.length) return send(chatId, "📐 No chart pattern on M1 to W1 right now. I'll send one when it appears.\n\n<code>/pattern off</code> stops the automatic messages.");
+  await patternSave(found).catch((e) => console.error("pattern for the EA failed", e));
   for (const [c, q, tf] of found) await sendPattern([chatId], c, q, tf, G);
 }
 
