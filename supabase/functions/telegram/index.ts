@@ -145,7 +145,7 @@ function entryZone(s) {
 }
 // Risk management reminder for customers (admin, 3 Dec 2026: replaces the "Lot for 1% risk" table)
 function lotGuide(s) {
-  return `🛡 <b>Trade smart, protect your capital.</b> Always manage your risk: use a lot size you can afford to lose, always set a stop loss, and never chase or overtrade.\n🚫 <b>Never go full margin.</b> One bad trade can wipe out your whole account. Trade small, stay in the game.`;
+  return `🛡 <b>Trade smart.</b> Small lot, always use a stop loss.\n🚫 <b>Never go full margin.</b> One bad trade can wipe your account.`;
 }
 /* ---------- AI Confidence, Quality Setup and Expected Move (admin, 24 Dec 2026) ---------- */
 // All three come from the backtest (MT5 gold, up to 12 months for M3-H1, longer for H4 and up, 1402 trades of every setup, 3 pips spread), not from a guess:
