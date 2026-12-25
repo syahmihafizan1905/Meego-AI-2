@@ -195,29 +195,33 @@ function signalText(s, title, live) {
       ? s.tps.map((t, i) => `TP${i + 1}: <code>${px(t, s.sym)}</code> (${pipsBetween(t, s.entry, s.sym)} pips)${(s.tpHit || 0) > i ? " ✅" : ""}`)
       : [`TP: <code>${px(s.tp, s.sym)}</code>`]),
     `SL: <code>${px(s.sl0 ?? s.sl, s.sym)}</code>${s.tps && s.sl !== (s.sl0 ?? s.sl) && s.status === "running" ? ` → moved to <code>${px(s.sl, s.sym)}</code>` : ""}`,
+    "",
     s.tps ? `Risk ${pipsBetween(s.entry, s.sl0 ?? s.sl, s.sym)} pips · close 1/3 at each TP · after TP1: SL to entry${s.setup === "MOM" ? "" : ` or +${TP1_LOCK} pips`}` : `Target ${pipsBetween(s.tp, s.entry, s.sym)} pips · Risk ${pipsBetween(s.entry, s.sl, s.sym)} pips`,
   ];
   const lg = lotGuide(s);
-  if (lg) lines.push(lg);
+  if (lg) lines.push("", lg);
+  // one empty line between the parts (admin, 25 Dec 2026): short labels together, each longer note on its own
+  const tags = [], notes = [], now = [];
   const ty = swingType(s);
-  if (ty) lines.push(`🏷 Type: <b>${ty[0]}</b> (${ty[2]})`);
-  if (s.zq) lines.push(`Zone strength: ${ZQ_ICON[s.zq] || ""} <b>${s.zq}</b>`);
-  if (/^BTC/.test(s.sym)) lines.push(`₿ BTC: 1 pip = $1 of price. The SL is far: 0.01 lot loses about $${(Math.abs(s.entry - (s.sl0 ?? s.sl)) * 0.01).toFixed(2)} at the SL (if 1 lot = 1 BTC, check your broker). The MT5 EA does not copy BTC signals.${s.kind === "Swing" ? " This trade can run up to 20 days, overnight swap fees may apply." : " Closed after 24 hours at the latest."}`);
-  if (s.setup === "STR") lines.push("⏳ Big targets: this trade can run from a few days up to 3 weeks. Overnight swap fees may apply.");
-  if (s.setup === "PAT" && s.pattern) lines.push(`📐 Pattern: <b>${esc(s.pattern)}</b>${s.ptf ? " " + MTF(s.ptf) : ""}`);
-  if (BETA.length && s.beta && (!s.status || s.status === "running")) lines.push(BETA_LINE);
-  if (s.setup === "PAT") lines.push(PAT_CHECK); // chart pattern signals (admin, 24 Dec 2026)
-  lines.push(...rateLines(s));
-  if (s.score && !s.conf) lines.push(`Rating Setup: <b>${grade(s.score)}</b>`);
+  if (ty) tags.push(`🏷 Type: <b>${ty[0]}</b> (${ty[2]})`);
+  if (s.zq) tags.push(`Zone strength: ${ZQ_ICON[s.zq] || ""} <b>${s.zq}</b>`);
+  if (/^BTC/.test(s.sym)) notes.push(`₿ BTC: 1 pip = $1 of price. The SL is far: 0.01 lot loses about $${(Math.abs(s.entry - (s.sl0 ?? s.sl)) * 0.01).toFixed(2)} at the SL (if 1 lot = 1 BTC, check your broker). The MT5 EA does not copy BTC signals.${s.kind === "Swing" ? " This trade can run up to 20 days, overnight swap fees may apply." : " Closed after 24 hours at the latest."}`);
+  if (s.setup === "STR") notes.push("⏳ Big targets: this trade can run from a few days up to 3 weeks. Overnight swap fees may apply.");
+  if (s.setup === "PAT" && s.pattern) tags.push(`📐 Pattern: <b>${esc(s.pattern)}</b>${s.ptf ? " " + MTF(s.ptf) : ""}`);
+  if (BETA.length && s.beta && (!s.status || s.status === "running")) notes.push(BETA_LINE);
+  if (s.setup === "PAT") notes.push(PAT_CHECK); // chart pattern signals (admin, 24 Dec 2026)
+  tags.push(...rateLines(s));
+  if (s.score && !s.conf) tags.push(`Rating Setup: <b>${grade(s.score)}</b>`);
   if (s.order === "limit" && s.status === "running") {
-    lines.push(s.pending ? `⏳ Pending · waiting for price to reach entry (cancelled after ${s.expire ?? LIMIT.expire}h)` : `⚡ Entry triggered${s.filled ? ` at ${myTime(s.filled)}` : ""}`);
+    now.push(s.pending ? `⏳ Pending · waiting for price to reach entry (cancelled after ${s.expire ?? LIMIT.expire}h)` : `⚡ Entry triggered${s.filled ? ` at ${myTime(s.filled)}` : ""}`);
   }
-  if (s.pending && Number.isFinite(live)) lines.push(`Now: <code>${px(live, s.sym)}</code> · updated ${myTime()}:${new Date().toISOString().slice(17, 19)}`);
+  if (s.pending && Number.isFinite(live)) now.push(`Now: <code>${px(live, s.sym)}</code> · updated ${myTime()}:${new Date().toISOString().slice(17, 19)}`);
   else if (Number.isFinite(live)) {
     const p = Math.round(((live - s.entry) * s.dir) / pip(s.sym));
-    lines.push(p >= 0 ? `🟢 Running pips: <b>+${p}</b>` : `🔴 Floating pips: <b>${p}</b>`, `Now: <code>${px(live, s.sym)}</code> · updated ${myTime()}:${new Date().toISOString().slice(17, 19)}`);
+    now.push(p >= 0 ? `🟢 Running pips: <b>+${p}</b>` : `🔴 Floating pips: <b>${p}</b>`, `Now: <code>${px(live, s.sym)}</code> · updated ${myTime()}:${new Date().toISOString().slice(17, 19)}`);
   }
-  if (s.status && s.status !== "running") lines.push(resultLine(s));
+  if (s.status && s.status !== "running") now.push(resultLine(s));
+  for (const part of [tags, ...notes.map((x) => [x]), now]) if (part.length) lines.push("", ...part);
   if (s.note) lines.push("", `📝 ${esc(String(s.note).replace(/^🤖 MEEGO AI · /, ""))}`);
   lines.push("", DISCLAIMER);
   return lines.join("\n");
@@ -338,7 +342,7 @@ async function sendLive(chatId, s, title, price) {
 }
 async function editLive(row, s, cache) {
   const running = s.status === "running";
-  const r = await tg("editMessageText", { chat_id: row.chat_id, message_id: row.message_id, text: signalText(s, row.title, running ? await priceOf(s.sym, cache) : undefined), parse_mode: "HTML", disable_web_page_preview: true, reply_markup: running ? LIVE_KB(s.id) : { inline_keyboard: [] } });
+  const r = await tg("editMessageText", { chat_id: row.chat_id, message_id: row.message_id, text: signalText(s, String(row.title || "").replace(" 🧪 BETA", "").replace(/^🧪 (.*) TEST \(admin only\)$/, "📢 $1 (admin only)"), running ? await priceOf(s.sym, cache) : undefined), parse_mode: "HTML", disable_web_page_preview: true, reply_markup: running ? LIVE_KB(s.id) : { inline_keyboard: [] } });
   if (!r.ok && (r.error_code === 429 || /too many requests/i.test(String(r.description)))) return false; // Telegram says slow down: keep the message, try again later
   const gone = !r.ok && r.error_code >= 400 && r.error_code < 500 && !/not modified/i.test(String(r.description)); // a hiccup at Telegram doesn't end the updates
   if (!running || gone || Date.now() - new Date(row.created_at).getTime() > 7 * 86400000) await db.from("tg_live").delete().eq("chat_id", row.chat_id).eq("message_id", row.message_id);
@@ -486,7 +490,7 @@ async function cmdStrategy(chatId) {
     "• Bila news signal kena SL: ikut arah spike, tunggu pullback 38%, lepas tu instant entry.",
     "• Lot sama, jangan besarkan.",
     "",
-    "<b>🧪 Selepas news: breakout</b> (kau sahaja, trial)",
+    "<b>Selepas news: breakout</b> (kau sahaja)",
     "• Nombor actual lawan forecast, candle M15 pertama dan trend H1 (EMA50) mesti sama arah.",
     "• Satu candle M15 close di luar candle news (paling lama 90 minit) → terus instant entry.",
     "• SL 60% saiz candle news dari level breakout.",
@@ -1278,7 +1282,7 @@ async function newsAfter() {
   if (!b) return;
   const keys = NA.keys.filter((k) => near.some((e) => e.t === t0 && NEWS_INFO[k].is.test(e.title))), p = (v) => `<code>${px(v, "XAUUSD")}</code>`, side = (d) => (d > 0 ? "BUY" : "SELL"), late = now >= t0 + end - 60000;
   const save = () => db.from("app_settings").upsert({ key: "news_after", value: JSON.stringify(st) });
-  const tell = async (l) => { for (const id of await adminIds()) await send(id, [`📰 <b>AFTER THE NEWS</b> 🧪 · ${esc(keys.join(" + "))} ${myTime(t0)}`, "", ...l].join("\n")); };
+  const tell = async (l) => { for (const id of await adminIds()) await send(id, [`📰 <b>AFTER THE NEWS</b> · ${esc(keys.join(" + "))} ${myTime(t0)}`, "", ...l].join("\n")); };
   const stop = async (why) => { st.done = true; await save(); return tell(["👉 ⚪ <b>NO ENTRY</b>", why]); };
   if (!b.dir || b.dir !== b.trend) return stop(!b.dir ? "The first M15 candle closed flat." : `The first M15 candle closed ${b.dir > 0 ? "up" : "down"}, but the H1 trend is ${b.trend > 0 ? "up" : "down"}.`);
   // the numbers: asked again every minute until all of them are published
@@ -1351,7 +1355,7 @@ async function newsAlert() {
     ...(go ? [`👉 ${callTxt(dir)}`, "Signal below. The spread gets wide at news time, so use a small lot."] : ["👉 ⚪ <b>WAIT</b> · no entry before the news", dir ? "The live price isn't available right now." : newsWait(call)]),
     "",
     "<i>A prediction is not a guarantee.</i>",
-  ], "🧪 After the news: MEEGO AI checks the number, M15 candle, H1 trend and breakout.");
+  ], "After the news: MEEGO AI checks the number, M15 candle, H1 trend and breakout.");
   if (!dir || !price || !a) return;
   const risk = 1.2 * a, d = digits("XAUUSD"), e0 = Number(price.toFixed(d)), sl0 = Number((price - dir * risk).toFixed(d));
   const score = conf.startsWith("Strong") ? 7 : 5;
@@ -1675,7 +1679,7 @@ function fcText(c) {
   const d = fcDir(c.up), l = fcLean(c.up), host = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch (_) { return "source"; } };
   const dot = (v) => (v > 0 ? "🟢" : v < 0 ? "🔴" : "⚪"), chk = c.chk ?? [], usd = c.usd === "stronger" ? -1 : c.usd === "weaker" ? 1 : 0, s = fcSum(chk), pick = (a) => chk.filter((x) => a.includes(x.n)).map((x) => `${dot(x.d)} ${x.n}: ${esc(x.x)}`);
   return [
-    `🔮 <b>NEWS FORECAST</b> 🧪 · ${esc(c.keys.map((k) => NEWS_INFO[k].name).join(" + "))}`,
+    `🔮 <b>NEWS FORECAST</b> · ${esc(c.keys.map((k) => NEWS_INFO[k].name).join(" + "))}`,
     `🗓 ${myDay(c.t)}, ${myTime(c.t)} · in ${fcLeft(c.t)}`,
     "",
     ...(c.changed ? [`🔄 Changed: ${callTxt(c.changed.from)} → ${callTxt(d)}`] : []),
@@ -1697,7 +1701,7 @@ function fcText(c) {
     ...(c.searched ? [] : ["<i>No web pages were read for this one.</i>"]),
     "",
     c.final ? (d ? "⏰ Signal about 2 min before the news." : "No signal before this news.") : "⏰ Checked again 20 min before. Signal about 2 min before, only if it is clear.",
-    "<i>🟢 good for gold · 🔴 bad for gold · ⚪ no answer. Trial, not a guarantee.</i>",
+    "<i>🟢 good for gold · 🔴 bad for gold · ⚪ no answer. Not a guarantee.</i>",
   ].join("\n");
 }
 // Make (or renew) the forecast for one release and keep it. The state is read again after the AI call, because a result may have been saved meanwhile.
@@ -1804,7 +1808,7 @@ async function nineSetup(now = Date.now()) {
   const pipsOf = (v) => Math.round(Math.abs(v) / pip("XAUUSD"));
   if (early) {
     return broadcast(chats, [
-      "🧪 ⏰ <b>9:59 AM SETUP TEST · heads-up</b> (admin only)",
+      "⏰ <b>9:59 AM SETUP · heads-up</b> (admin only)",
       "",
       `Trend H1 (MA50): ${biasTxt(side)}`,
       `Candle 9-10 AM setakat ni: ${biasTxt(cdir)} (${pipsOf(move)} pips, perlu ≥ ${pipsOf(NINE.body * rng)})`,
@@ -1813,13 +1817,13 @@ async function nineSetup(now = Date.now()) {
   }
   if (!dir) {
     const why = !cdir ? "candle 9-10 AM tak bergerak" : !big ? `candle 9-10 AM terlalu kecil (${pipsOf(move)} pips)` : "candle 9-10 AM lawan trend H1";
-    return broadcast(chats, `🧪 ⏰ <b>9:59 AM SETUP TEST</b>\nTiada setup hari ni: ${why}.`);
+    return broadcast(chats, `⏰ <b>9:59 AM SETUP</b>\nTiada setup hari ni: ${why}.`);
   }
   const dg = digits("XAUUSD"), risk = NINE.sl * pip("XAUUSD");
   const last = await livePrice("XAUUSD").catch(() => null);
   if (last === null || Math.abs(last - price) > MAX_SLIP * risk) {
     console.log("9:59 signal skipped, price moved or unavailable", price, last);
-    return broadcast(chats, "🧪 ⏰ <b>9:59 AM SETUP TEST</b>\nTiada entry hari ni: harga dah lari jauh dari setup.");
+    return broadcast(chats, "⏰ <b>9:59 AM SETUP</b>\nTiada entry hari ni: harga dah lari jauh dari setup.");
   }
   const entry = Number(last.toFixed(dg)), sl = Number((last - dir * risk).toFixed(dg));
   await db.from("signals").insert({ id: crypto.randomUUID(), data: {
@@ -1850,7 +1854,7 @@ async function eightSetup(now = Date.now()) {
   const chats = await audience("Intraday", true); // admin only while on trial
   if (cfg.eight_early !== key) {
     await db.from("app_settings").upsert({ key: "eight_early", value: key });
-    await broadcast(chats, `🧪 🕗 <b>8 AM BREAK + RETEST TEST</b> (admin only)\nCandle jam 8 (H1): High <code>${f(hi)}</code> · Low <code>${f(lo)}</code> (${Math.round((hi - lo) / p)} pips)\nTunggu candle M5 tutup tembus salah satu, lepas tu limit order di level tu (retest). Entry hanya 9–10 pagi.`);
+    await broadcast(chats, `🕗 <b>8 AM BREAK + RETEST</b> (admin only)\nCandle jam 8 (H1): High <code>${f(hi)}</code> · Low <code>${f(lo)}</code> (${Math.round((hi - lo) / p)} pips)\nTunggu candle M5 tutup tembus salah satu, lepas tu limit order di level tu (retest). Entry hanya 9–10 pagi.`);
   }
   const m5 = group(m1.filter((x) => x.t >= start), 5).filter((x) => x.t + 300000 <= now); // finished M5 candles only
   let dir = 0, lv = 0;
@@ -1861,7 +1865,7 @@ async function eightSetup(now = Date.now()) {
   if (!dir) {
     if (now > d0 + EIGHT.until * 3600000 - 120000) {
       await db.from("app_settings").upsert({ key: "eight_done", value: key });
-      await broadcast(chats, "🧪 🕗 <b>8 AM BREAK + RETEST TEST</b>\nTiada break sebelum 10 pagi. Tiada setup hari ni.");
+      await broadcast(chats, "🕗 <b>8 AM BREAK + RETEST</b>\nTiada break sebelum 10 pagi. Tiada setup hari ni.");
     }
     return;
   }
@@ -2077,7 +2081,7 @@ async function sndReady(kind, G, price, used, sym) {
       await db.from("app_settings").upsert({ key: "snd_ready", value: JSON.stringify(sent) });
       const zoneTxt = `<b>${dir > 0 ? "DEMAND" : "SUPPLY"} zone ${tf(k.zt)}</b> <code>${f(z.bot)} – ${f(z.top)}</code>`;
       await broadcast(await audience(kind, true), (inside ? [
-        `🧪 ⏳ <b>S&amp;D READY · ${kind.toUpperCase()} ${dir > 0 ? "BUY" : "SELL"}</b> (admin only)`,
+        `⏳ <b>S&amp;D READY · ${kind.toUpperCase()} ${dir > 0 ? "BUY" : "SELL"}</b> (admin only)`,
         "",
         `Price has entered the ${zoneTxt}`,
         `Current price: <code>${f(price)}</code>`,
@@ -2086,7 +2090,7 @@ async function sndReady(kind, G, price, used, sym) {
         `Once confirmed, the bot sends the <b>INSTANT ENTRY</b> signal right away.`,
         `❌ Cancelled if a candle closes ${dir > 0 ? "below" : "above"} the zone (${f(dir > 0 ? z.bot : z.top)}).`,
       ] : [
-        `🧪 👀 <b>S&amp;D · PRICE APPROACHING ZONE</b> (admin only)`,
+        `👀 <b>S&amp;D · PRICE APPROACHING ZONE</b> (admin only)`,
         `${kind.toUpperCase()} · possible <b>${dir > 0 ? "BUY" : "SELL"}</b>`,
         "",
         `${zoneTxt}`,
@@ -4155,7 +4159,7 @@ function patternText(q, tf, foot) {
       : q.brk >= 0 ? "✅ <b>" + W + " CONFIRMATION</b>\n" + (q.two ? "2 candles" : "1 full body candle") + " closed " + side + " " + b(q.neck) + (q.candle && !/full body/.test(q.candle) ? " (" + q.candle + ")" : "")
       : "⏳ <b>Forming, no confirmation yet</b>\nWait for 1 full body candle or 2 candles to close " + side + " " + b(q.neck),
     ...(q.react && !q.retest ? ["Reaction candle: " + q.react] : []), (q.brk >= 0 ? "📍 Price heading to " : "📍 If confirmed, price heads to ") + b(q.target) + " (" + Math.round(Math.abs(q.target - q.neck) / pip("XAUUSD")) + " pips from the line) · fails " + (down ? "above" : "below") + " " + b(q.stop), "",
-    "<i>" + (foot ? foot : PAT_SCALP_TF.includes(tf) ? "Scalping timeframe: pattern info only, no signal." : !SWING_ON && tf >= 240 ? "Swing is off: pattern info only, no signal." : q.retest ? "Retest only: the signal (if any) went out at the confirmation." : q.brk >= 0 ? "A 🧪 CHART PATTERN " + (down ? "SELL" : "BUY") + " signal follows when the stop fits the limits." : "A " + (down ? "SELL" : "BUY") + " signal goes out when it is confirmed.") + "</i>", "", PAT_CHECK].join("\n");
+    "<i>" + (foot ? foot : PAT_SCALP_TF.includes(tf) ? "Scalping timeframe: pattern info only, no signal." : !SWING_ON && tf >= 240 ? "Swing is off: pattern info only, no signal." : q.retest ? "Retest only: the signal (if any) went out at the confirmation." : q.brk >= 0 ? "A CHART PATTERN " + (down ? "SELL" : "BUY") + " signal follows when the stop fits the limits." : "A " + (down ? "SELL" : "BUY") + " signal goes out when it is confirmed.") + "</i>", "", PAT_CHECK].join("\n");
 }
 // Entry, SL and TPs of a confirmed pattern, from the confirmation candle (same rule as the signal). The candles after it show what is already hit.
 const patKind = (tf, risk) => (tf < 60 || (tf === 60 && risk <= PAT_K.Intraday.max) ? "Intraday" : "Swing");
@@ -4180,7 +4184,7 @@ function patternCaption(c, q, tf, G, sent) {
   if (!plan) return patternText(q, tf, sent ? "📡 The signal with Entry, TP and SL is in the next message." : "");
   if (!plan.s) return patternText(q, tf, `No setup: the stop is ${plan.risk} pips (allowed ${plan.k.min}-${plan.k.max}).`);
   const s = plan.s, state = q.retest ? "✅✅ RETEST CONFIRMED" : "✅ CONFIRMED";
-  const body = signalText(s, `📐 ${q.name} · ${MTF(tf)} · ${s.kind.toUpperCase()}`).split("\n").filter((x) => !/^📐 Pattern:|Trade smart/.test(x)).join("\n");
+  const body = signalText(s, `📐 ${q.name} · ${MTF(tf)} · ${s.kind.toUpperCase()}`).split("\n").filter((x) => !/^📐 Pattern:|Trade smart/.test(x)).join("\n").replace(/\n{3,}/g, "\n\n");
   return body.replace(" · INSTANT ENTRY", "").replace("\n\nEntry:", `\n${state}\n\nEntry:`).replace("\n\n" + DISCLAIMER, `\n📍 Pattern target: <code>${px(q.target, "XAUUSD")}</code>\n\n<i>Levels from the confirmation candle. Not tracked as a live signal.</i>`);
 }
 // BUY / SELL when a pattern is confirmed (see PAT_SIG); the latest finished candle must be the confirmation candle.
@@ -4276,15 +4280,15 @@ async function onDbEvent(ev) {
     const chats = await audience(s.kind, !!s.trial);
     if (ev.op === "INSERT" && s.status === "running") {
       const sig = { id: ev.record.id, ...s };
-      const title = s.kind === "SOP" ? `🧪 PR SOP ${s.wait ? "· WAIT (EA waits)" : "· ENTRY NOW"}` : s.test ? "🧪 EA TEST (not a real setup)" : s.setup === "SNR" && s.trial ? `🧪 SNR BREAKOUT ${(swingType(s)?.[0] ?? s.kind).toUpperCase()} TEST (admin only)` : s.setup === "REJ" && s.trial ? `🧪 SNR REJECTION ${(swingType(s)?.[0] ?? s.kind).toUpperCase()} TEST (admin only)` : s.news === "ai" ? "🧪 AI NEWS SIGNAL TEST (admin only)" : s.news === "after" ? "🧪 NEWS BREAKOUT TEST (admin only)" : s.nine && s.trial ? "🧪 9:59 AM SETUP TEST (admin only)" : s.setup === "BRK8" ? "🧪 8 AM BREAK + RETEST TEST (admin only)" : s.setup === "KING" ? "🧪 ZONE KING TEST (admin only)" : s.setup === "MOM" && s.trial ? `🧪 BTC MOMENTUM ${s.kind.toUpperCase()} TEST (admin only)` : s.setup === "STR" && s.trial ? "🧪 STRONG SWING TEST (admin only)" : s.setup === "QM" && s.trial ? "🧪 QM REVERSAL TEST (admin only)" : s.setup === "CONT" && s.trial ? "🧪 CONTINUATION TEST (admin only)" : s.setup === "PAT" && s.trial ? `🧪 CHART PATTERN ${s.kind.toUpperCase()} TEST (admin only)` : s.trial ? `🧪 ${s.kind.toUpperCase()} TEST (admin only)` : s.nine ? "🕘 9:59 AM SETUP" : s.news === "pre" ? "📰 NEWS SIGNAL" : s.news === "recovery" ? "🔁 RECOVERY SETUP (after news spike)" : kindOf(s.kind).fresh + (setupOf(s) ? " · " + setupOf(s).replace("&amp;", "&") : "") + (BETA.length && s.beta ? " 🧪 BETA" : "");
+      const title = s.kind === "SOP" ? `📢 PR SOP ${s.wait ? "· WAIT (EA waits)" : "· ENTRY NOW"}` : s.test ? "🧪 EA TEST (not a real setup)" : s.setup === "SNR" && s.trial ? `📢 SNR BREAKOUT ${(swingType(s)?.[0] ?? s.kind).toUpperCase()} (admin only)` : s.setup === "REJ" && s.trial ? `📢 SNR REJECTION ${(swingType(s)?.[0] ?? s.kind).toUpperCase()} (admin only)` : s.news === "ai" ? "📰 AI NEWS SIGNAL (admin only)" : s.news === "after" ? "📰 NEWS BREAKOUT (admin only)" : s.nine && s.trial ? "📢 9:59 AM SETUP (admin only)" : s.setup === "BRK8" ? "📢 8 AM BREAK + RETEST (admin only)" : s.setup === "KING" ? "📢 ZONE KING (admin only)" : s.setup === "MOM" && s.trial ? `📢 BTC MOMENTUM ${s.kind.toUpperCase()} (admin only)` : s.setup === "STR" && s.trial ? "📢 STRONG SWING (admin only)" : s.setup === "QM" && s.trial ? "📢 QM REVERSAL (admin only)" : s.setup === "CONT" && s.trial ? "📢 CONTINUATION (admin only)" : s.setup === "PAT" && s.trial ? `📢 CHART PATTERN ${s.kind.toUpperCase()} (admin only)` : s.trial ? `📢 ${s.kind.toUpperCase()} (admin only)` : s.nine ? "🕘 9:59 AM SETUP" : s.news === "pre" ? "📰 NEWS SIGNAL" : s.news === "recovery" ? "🔁 RECOVERY SETUP (after news spike)" : kindOf(s.kind).fresh + (setupOf(s) ? " · " + setupOf(s).replace("&amp;", "&") : "") + (BETA.length && s.beta ? " 🧪 BETA" : "");
       for (const c of chats) { await sendLive(c, sig, title); await new Promise((r) => setTimeout(r, 60)); }
       await sendChart(chats, sig).catch((e) => console.error("signal chart failed", e));
       return;
     }
-    const label = `${s.trial ? "🧪 " : ""}${s.dir > 0 ? "BUY" : "SELL"}${s.order === "limit" ? " LIMIT" : ""} <b>${esc(s.sym)}</b>`;
+    const label = `${s.dir > 0 ? "BUY" : "SELL"}${s.order === "limit" ? " LIMIT" : ""} <b>${esc(s.sym)}</b>`;
     // which setup and which type, for the TP / result messages (admin, 3 Dec 2026)
     const setupName = setupOf(s);
-    const who = `${s.dir > 0 ? "🟢 BUY" : "🔴 SELL"} <b>${esc(s.sym)}</b> · ${setupName ? setupName + " · " : ""}${esc(String(s.kind || "").toUpperCase())}${s.trial ? " 🧪" : ""}`;
+    const who = `${s.dir > 0 ? "🟢 BUY" : "🔴 SELL"} <b>${esc(s.sym)}</b> · ${setupName ? setupName + " · " : ""}${esc(String(s.kind || "").toUpperCase())}${s.trial ? " · admin only" : ""}`;
     if (ev.op === "UPDATE" && old?.wait && !s.wait && s.status === "running") {
       const sig = { id: ev.record.id, ...s }, title = "✅ PR SOP · ENTRY NOW (dashboard ready)";
       for (const c of chats) { await sendLive(c, sig, title); await new Promise((r) => setTimeout(r, 60)); }
