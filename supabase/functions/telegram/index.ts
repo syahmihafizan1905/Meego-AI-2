@@ -742,8 +742,16 @@ function tfTrend(c) {
   return sc >= 2 ? 1 : sc <= -2 ? -1 : 0;
 }
 const TF_LABEL = (v) => (v === 1 ? "🟢 Bullish" : v === -1 ? "🔴 Bearish" : v === 0 ? "⚪ Sideways" : "▫️ –");
+// BTC / ETH for the direction: one request each (Twelve Data allows 8 a minute). M15 and the last 33 hours come from the M1 candles, the older hours from the H1 list the hourly coin scan saved
+async function coinFrames(p) {
+  const H = 3600000, m1 = await candles(p, "1min"), { data } = await db.from("price_cache").select("data").eq("key", `${p.slice(0, 3)}/${p.slice(3)}|1h`).maybeSingle();
+  const old = data?.data?.candles, cut = (ms) => Math.ceil((m1[0]?.t ?? 0) / ms) * ms, m15 = group(m1.filter((x) => x.t >= cut(H / 4)), 15);
+  // the saved list must reach the first whole hour of the M1 candles: then its candles before that hour are finished and nothing is missing
+  const h1 = m1.length && Array.isArray(old) && old.at(-1)?.t >= cut(H) ? old.filter((x) => x.t < cut(H)).concat(group(m1.filter((x) => x.t >= cut(H)), 60)) : await candles(p, "1h");
+  return [m1, m15.length < 60 ? await candles(p, "15min") : m15, h1];
+}
 async function pairDirection(p) {
-  const [m1, m15, h1] = [await candles(p, "1min"), await candles(p, "15min"), await candles(p, "1h")];
+  const [m1, m15, h1] = isGold(p) ? [await candles(p, "1min"), await candles(p, "15min"), await candles(p, "1h")] : await coinFrames(p);
   const tf = { M1: tfTrend(m1), M5: tfTrend(group(m1, 5)), M15: tfTrend(m15), H1: tfTrend(h1), H4: tfTrend(group(h1, 240)) };
   const weight = { M1: 0.5, M5: 1, M15: 1.5, H1: 2, H4: 2.5 };
   let score = 0, used = 0;
@@ -755,9 +763,7 @@ async function pairDirection(p) {
 async function cmdDirection(chatId, a) {
   if (!a.admin && !a.tier) return send(chatId, noPlan(a));
   const video = playVideo(chatId, "direction", "🧭 <b>MEEGO AI</b> · reading today's direction…", "✅ <b>MEEGO AI</b> · direction ready");
-  const pairs = ["XAUUSD", "BTCUSD"];
-  const rows = [];
-  for (const p of pairs) rows.push(await pairDirection(p).catch(() => ({ p, tf: {}, bias: null, price: null })));
+  const rows = await Promise.all(["XAUUSD", ...BTC.syms].map((p) => pairDirection(p).catch(() => ({ p, tf: {}, bias: null, price: null })))); // ETHUSD: admin, 26 Dec 2026
   await video;
   const blocks = rows.map((r) => {
     const head = r.bias === 1 ? "🟢" : r.bias === -1 ? "🔴" : "⚪";
