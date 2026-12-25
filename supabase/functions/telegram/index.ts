@@ -732,7 +732,8 @@ function nyDay(t) { // hours to add to UTC so that 17:00 New York becomes 00:00
   const y = new Date(t).getUTCFullYear(), sun = (mo, n) => { const d = new Date(Date.UTC(y, mo, 1)); return Date.UTC(y, mo, 1 + ((7 - d.getUTCDay()) % 7) + 7 * (n - 1)); };
   return t >= sun(2, 2) + 7 * 3600000 && t < sun(10, 1) + 6 * 3600000 ? 3 : 2;
 }
-const fxOpen = (t) => { const w = new Date(t + nyDay(t) * 3600000).getUTCDay(); return w > 0 && w < 6; };
+// Closed on Christmas and New Year's Day too. Twelve Data sends made-up forex candles for all those hours, so everything that reads forex candles must leave them out
+const fxOpen = (t) => { const d = new Date(t + nyDay(t) * 3600000), w = d.getUTCDay(), md = (d.getUTCMonth() + 1) * 100 + d.getUTCDate(); return w > 0 && w < 6 && md !== 1225 && md !== 101; };
 function fxH4(h1) {
   const out = [];
   for (const x of h1) {
@@ -762,11 +763,14 @@ function tfTrend(c) {
 const TF_LABEL = (v) => (v === 1 ? "🟢 Bullish" : v === -1 ? "🔴 Bearish" : v === 0 ? "⚪ Sideways" : "▫️ –");
 // BTC, ETH and forex for the direction: one request each (Twelve Data allows 8 a minute). M15 and the last 33 hours come from the M1 candles, the older hours from the H1 list their scan saved
 async function coinFrames(p) {
-  const H = 3600000, m1 = await candles(p, "1min"), { data } = await db.from("price_cache").select("data").eq("key", `${p.slice(0, 3)}/${p.slice(3)}|1h`).maybeSingle();
-  const old = data?.data?.candles, cut = (ms) => Math.ceil((m1[0]?.t ?? 0) / ms) * ms, m15 = group(m1.filter((x) => x.t >= cut(H / 4)), 15);
-  // the saved list must reach the first whole hour of the M1 candles: then its candles before that hour are finished and nothing is missing
-  const h1 = m1.length && Array.isArray(old) && old.at(-1)?.t >= cut(H) ? old.filter((x) => x.t < cut(H)).concat(group(m1.filter((x) => x.t >= cut(H)), 60)) : await candles(p, "1h");
-  return [m1, m15.length < 60 ? await candles(p, "15min") : m15, h1];
+  const H = 3600000, fx = isFx(p), get = async (iv) => (await candles(p, iv).catch(() => [])).filter((x) => !fx || fxOpen(x.t)), m1 = fx && !fxOpen(Date.now()) ? [] : await get("1min"), { data } = await db.from("price_cache").select("data").eq("key", `${p.slice(0, 3)}/${p.slice(3)}|1h`).maybeSingle();
+  const old = Array.isArray(data?.data?.candles) ? data.data.candles : [], cut = (c, ms) => Math.ceil((c[0]?.t ?? 0) / ms) * ms;
+  let m15 = group(m1.filter((x) => x.t >= cut(m1, H / 4)), 15);
+  if (m15.length < 60) m15 = await get("15min"); // forex on the weekend and on Monday morning
+  // the saved list must reach the first whole hour of the M1 (or M15) candles: then its candles before that hour are finished and nothing is missing
+  const base = [m1, m15].find((c) => c.length && old.at(-1)?.t >= cut(c, H));
+  const h1 = base ? old.filter((x) => x.t < cut(base, H) && (!fx || fxOpen(x.t))).concat(group(base.filter((x) => x.t >= cut(base, H)), 60)) : await get("1h");
+  return [m1, m15, h1];
 }
 async function pairDirection(p) {
   const [m1, m15, h1] = isGold(p) ? [await candles(p, "1min"), await candles(p, "15min"), await candles(p, "1h")] : await coinFrames(p);
@@ -2644,10 +2648,23 @@ const FXM = { on: true, trial: true, // trial: true = admin only
 const isFx = (sym) => FXM.syms.includes(sym);
 // Is it time to look at a running trade or message again? Gold always, the coins every 15 minutes, forex every 30 while it is open (Twelve Data allows 800 calls a day)
 const checkNow = (sym) => { const m = new Date().getUTCMinutes(); return isGold(sym) || (isFx(sym) ? m % 30 < 5 && fxOpen(Date.now() - 1800000) : m % 15 < 5); };
-function fxMomentum(c) {
+// EMA50 (a) and EMA200 (b) up to candle t, carried on from scan to scan (app_settings "ema_EURUSD"): 2,000 H1 candles from Twelve Data, closed hours included, are only ~355 H4 candles,
+// and an EMA200 started there was still wrong enough to turn the trend around (USDJPY, 3 Nov 2026). First values: HFM H4 candles from Sep 2007 to 24 Dec 2026
+const FX_EMA = { EURUSD: { t: 1798135200000, a: 1.071594, b: 1.087087 }, GBPUSD: { t: 1798135200000, a: 1.280731, b: 1.298976 }, USDJPY: { t: 1798135200000, a: 161.6316, b: 160.4959 } };
+function fxEma(st, c) {
+  let i = st ? c.findLastIndex((x) => x.t <= st.t) : -1;
+  if (i < 0) { // never saved, or older than all the candles: start again, only good with a long run-up
+    if (c.length < 300) return null;
+    st = { a: c[0].c, b: c[0].c }; i = 0;
+  }
+  let { a, b } = st;
+  for (const x of c.slice(i + 1)) { a = x.c * (2 / 51) + a * (49 / 51); b = x.c * (2 / 201) + b * (199 / 201); }
+  return { t: c.at(-1).t, a, b };
+}
+function fxMomentum(c, st) {
   const n = c.length - 1;
-  if (n < 299) return null; // EMA200 needs a run-up
-  const A = wAtr(c), x = c[n], b = x.c - x.o, k = Math.abs(b) / A[n - 1], full = Math.abs(b) / (x.h - x.l || 1e-9), cl = c.map((v) => v.c), up = ema(cl, 50)[n] - ema(cl, 200)[n];
+  if (n < 99 || !st) return null;
+  const A = wAtr(c), x = c[n], b = x.c - x.o, k = Math.abs(b) / A[n - 1], full = Math.abs(b) / (x.h - x.l || 1e-9), up = st.a - st.b;
   return k > FXM.big && full > FXM.body && b * up > 0 ? { dir: Math.sign(b), entry: x.c, sl: x.c - Math.sign(b) * FXM.sl * A[n], k, full, t: x.t } : null;
 }
 async function fxScan(now = Date.now()) {
@@ -2667,7 +2684,13 @@ async function fxPairScan(sym, now, hour, closed) {
   if (!H.length) return;
   if (closed) {
     if (H.at(-1).t !== hour) return; // the candle of this hour isn't there yet: try again next minute
-    const c = fxH4(H.slice(0, -1)), q = (hour - c.at(-1)?.t) === 14400000 ? fxMomentum(c) : null;
+    const c = fxH4(H.slice(0, -1));
+    if (hour - c.at(-1)?.t !== 14400000) return; // the candle that just closed is missing
+    const key = "ema_" + sym, { data: row } = await db.from("app_settings").select("value").eq("key", key).maybeSingle();
+    let old = FX_EMA[sym];
+    try { if (row?.value) old = JSON.parse(row.value); } catch { /* keep the first values */ }
+    const st = fxEma(old, c), q = fxMomentum(c, st);
+    if (st) await db.from("app_settings").upsert({ key, value: JSON.stringify(st) });
     if (q && !(await momSave(sym, [["Swing", FXM.Swing, q]], now, FXM))) return;
   }
   await db.from("app_settings").upsert({ key: scanKey(sym), value: closed ? String(hour) : "0" }); // "0": first run ever, the H1 list is saved for the Direction button
