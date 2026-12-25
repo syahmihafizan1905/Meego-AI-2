@@ -79,7 +79,8 @@ const canSee = (a, _kind) => a.admin || !!a.tier; // every plan sees everything,
 // Open to every member since 25 Dec 2026 (admin: "buka smua swing skali"). To hide a kind from customers again, put it back in TRIAL.
 const TRIAL = [];
 // Members see these kinds with a BETA line, because the rules are new and have no real results yet. Empty = no BETA line.
-const BETA = ["Scalping", "Intraday", "Swing"];
+// Label removed on the admin's request, 25 Dec 2026 ("Buang BETA"). To bring it back: ["Scalping", "Intraday", "Swing"].
+const BETA = [];
 const autoTag = (kind) => (TRIAL.includes(kind) ? { trial: true } : BETA.includes(kind) ? { beta: true } : {});
 const BETA_LINE = "🧪 <b>BETA</b>: new rules, still being tested. Please try it on a demo account first.";
 const BETA_PLAN = "🧪 Auto Scalping, Intraday and Swing signals are in BETA: new rules, still being tested. Try them on a demo account first.";
@@ -204,7 +205,7 @@ function signalText(s, title, live) {
   if (/^BTC/.test(s.sym)) lines.push(`₿ BTC: 1 pip = $1 of price. The SL is far: 0.01 lot loses about $${(Math.abs(s.entry - (s.sl0 ?? s.sl)) * 0.01).toFixed(2)} at the SL (if 1 lot = 1 BTC, check your broker). The MT5 EA does not copy BTC signals.${s.kind === "Swing" ? " This trade can run up to 20 days, overnight swap fees may apply." : " Closed after 24 hours at the latest."}`);
   if (s.setup === "STR") lines.push("⏳ Big targets: this trade can run from a few days up to 3 weeks. Overnight swap fees may apply.");
   if (s.setup === "PAT" && s.pattern) lines.push(`📐 Pattern: <b>${esc(s.pattern)}</b>${s.ptf ? " " + MTF(s.ptf) : ""}`);
-  if (s.beta && (!s.status || s.status === "running")) lines.push(BETA_LINE);
+  if (BETA.length && s.beta && (!s.status || s.status === "running")) lines.push(BETA_LINE);
   if (s.setup === "PAT") lines.push(PAT_CHECK); // chart pattern signals (admin, 24 Dec 2026)
   lines.push(...rateLines(s));
   if (s.score && !s.conf) lines.push(`Rating Setup: <b>${grade(s.score)}</b>`);
@@ -498,7 +499,7 @@ async function cmdStrategy(chatId) {
     "• 🖼 Chart Scanner: AI baca screenshot chart → arah, entry, SL, TP.",
   ].join(NL), { reply_markup: ADMIN_MENU });
   await send(chatId, [
-    "<b>📡 SETUP AUTO</b> · dihantar ke customer dengan label 🧪 BETA (sejak 25 Dis)",
+    "<b>📡 SETUP AUTO</b> · dihantar ke customer (sejak 25 Dis)",
     "",
     "<b>4. 🕘 9:59 AM setup</b> · DIHENTIKAN 3 Dis",
     "• 9:55 pagi: heads-up. 9:59 pagi: semak candle H1 9–10 pagi (Malaysia).",
@@ -554,7 +555,7 @@ async function cmdStrategy(chatId) {
     "• W1 = arah. D1 tengah pullback lawan W1 dan sentuh zone D1. H4 CHoCH atau BOS + FVG → entry.",
     "• TP 800 / 1,150 / 1,500 pips, SL 50–800 pips, paling lama 3 minggu. Jarang: 2–3 kali setahun.",
     "",
-    "<b>9. ₿ BTCUSD momentum</b> · ke customer dengan label 🧪 BETA",
+    "<b>9. ₿ BTCUSD momentum</b> · ke customer",
     "• Satu candle besar tutup (badan > 2.2× ATR, > 70% candle) → entry ikut arah. SL 1.5× ATR.",
     "• 📈 H1: TP 1R/2R/3R, 24 jam · ⭐ H4: TP 1.5R/3R/6R, 20 hari. EA tak ambil BTC.",
     "",
@@ -4275,7 +4276,7 @@ async function onDbEvent(ev) {
     const chats = await audience(s.kind, !!s.trial);
     if (ev.op === "INSERT" && s.status === "running") {
       const sig = { id: ev.record.id, ...s };
-      const title = s.kind === "SOP" ? `🧪 PR SOP ${s.wait ? "· WAIT (EA waits)" : "· ENTRY NOW"}` : s.test ? "🧪 EA TEST (not a real setup)" : s.setup === "SNR" && s.trial ? `🧪 SNR BREAKOUT ${(swingType(s)?.[0] ?? s.kind).toUpperCase()} TEST (admin only)` : s.setup === "REJ" && s.trial ? `🧪 SNR REJECTION ${(swingType(s)?.[0] ?? s.kind).toUpperCase()} TEST (admin only)` : s.news === "ai" ? "🧪 AI NEWS SIGNAL TEST (admin only)" : s.news === "after" ? "🧪 NEWS BREAKOUT TEST (admin only)" : s.nine && s.trial ? "🧪 9:59 AM SETUP TEST (admin only)" : s.setup === "BRK8" ? "🧪 8 AM BREAK + RETEST TEST (admin only)" : s.setup === "KING" ? "🧪 ZONE KING TEST (admin only)" : s.setup === "MOM" && s.trial ? `🧪 BTC MOMENTUM ${s.kind.toUpperCase()} TEST (admin only)` : s.setup === "STR" && s.trial ? "🧪 STRONG SWING TEST (admin only)" : s.setup === "QM" && s.trial ? "🧪 QM REVERSAL TEST (admin only)" : s.setup === "CONT" && s.trial ? "🧪 CONTINUATION TEST (admin only)" : s.setup === "PAT" && s.trial ? `🧪 CHART PATTERN ${s.kind.toUpperCase()} TEST (admin only)` : s.trial ? `🧪 ${s.kind.toUpperCase()} TEST (admin only)` : s.nine ? "🕘 9:59 AM SETUP" : s.news === "pre" ? "📰 NEWS SIGNAL" : s.news === "recovery" ? "🔁 RECOVERY SETUP (after news spike)" : kindOf(s.kind).fresh + (setupOf(s) ? " · " + setupOf(s).replace("&amp;", "&") : "") + (s.beta ? " 🧪 BETA" : "");
+      const title = s.kind === "SOP" ? `🧪 PR SOP ${s.wait ? "· WAIT (EA waits)" : "· ENTRY NOW"}` : s.test ? "🧪 EA TEST (not a real setup)" : s.setup === "SNR" && s.trial ? `🧪 SNR BREAKOUT ${(swingType(s)?.[0] ?? s.kind).toUpperCase()} TEST (admin only)` : s.setup === "REJ" && s.trial ? `🧪 SNR REJECTION ${(swingType(s)?.[0] ?? s.kind).toUpperCase()} TEST (admin only)` : s.news === "ai" ? "🧪 AI NEWS SIGNAL TEST (admin only)" : s.news === "after" ? "🧪 NEWS BREAKOUT TEST (admin only)" : s.nine && s.trial ? "🧪 9:59 AM SETUP TEST (admin only)" : s.setup === "BRK8" ? "🧪 8 AM BREAK + RETEST TEST (admin only)" : s.setup === "KING" ? "🧪 ZONE KING TEST (admin only)" : s.setup === "MOM" && s.trial ? `🧪 BTC MOMENTUM ${s.kind.toUpperCase()} TEST (admin only)` : s.setup === "STR" && s.trial ? "🧪 STRONG SWING TEST (admin only)" : s.setup === "QM" && s.trial ? "🧪 QM REVERSAL TEST (admin only)" : s.setup === "CONT" && s.trial ? "🧪 CONTINUATION TEST (admin only)" : s.setup === "PAT" && s.trial ? `🧪 CHART PATTERN ${s.kind.toUpperCase()} TEST (admin only)` : s.trial ? `🧪 ${s.kind.toUpperCase()} TEST (admin only)` : s.nine ? "🕘 9:59 AM SETUP" : s.news === "pre" ? "📰 NEWS SIGNAL" : s.news === "recovery" ? "🔁 RECOVERY SETUP (after news spike)" : kindOf(s.kind).fresh + (setupOf(s) ? " · " + setupOf(s).replace("&amp;", "&") : "") + (BETA.length && s.beta ? " 🧪 BETA" : "");
       for (const c of chats) { await sendLive(c, sig, title); await new Promise((r) => setTimeout(r, 60)); }
       await sendChart(chats, sig).catch((e) => console.error("signal chart failed", e));
       return;
@@ -4378,7 +4379,7 @@ GOLD MATHS (check the numbers before you answer)
 - Margin for 0.01 lot = about gold price / leverage in dollars. Cent accounts are usually 100 times smaller, but lot sizes differ: check with the broker.
 - Risking 1-2% of the balance on one trade is a common guideline. Small balance and wide Swing SL usually don't fit together.
 
-BTCUSD (BETA, Intraday and Swing only, no Scalping)
+BTCUSD (Intraday and Swing only, no Scalping)
 - Setup: one very big candle closes (H1 for Intraday, H4 for Swing), entry in its direction. After TP1 the SL always goes to entry.
 - In this bot 1 pip of BTC = $1 of price. If 1 lot = 1 BTC (most brokers, check the contract size), 0.01 lot = $0.01 per $1 move: SL $700 away = $7 loss.
 - Signals can come at any hour, weekends too. Not every month has many. The MT5 EA does NOT copy BTC signals; the member enters them by hand.
@@ -4431,7 +4432,7 @@ async function cmdChat(chatId, a, text) {
   const { error } = await save(n + 1, past); // counted before the answer, so many messages at once can't pass the limit
   if (error) { console.error("chat count failed", error); return send(chatId, "The chatbot is busy. Please try again in a minute."); }
   await tg("sendChatAction", { chat_id: chatId, action: "typing" });
-  const status = TRIAL.length ? `Right now the automatic ${trialText} signals are being re-tested and are NOT sent to members (the admin sees them as trial signals). Members get the news signals and the signals the admin posts. Say this honestly when someone asks why there are few signals.` : BETA.length ? "The automatic Scalping, Intraday and Swing signals are sent to all members, but they are in BETA: the rules are new (25 Dec 2026), there are no proven live results yet, and losses are to be expected. Advise a demo account first and small risk. Say this honestly when someone asks how good they are; never promise profit." : "Automatic signals are on for all plans that include them.";
+  const status = TRIAL.length ? `Right now the automatic ${trialText} signals are being re-tested and are NOT sent to members (the admin sees them as trial signals). Members get the news signals and the signals the admin posts. Say this honestly when someone asks why there are few signals.` : BETA.length ? "The automatic Scalping, Intraday and Swing signals are sent to all members, but they are in BETA: the rules are new (25 Dec 2026), there are no proven live results yet, and losses are to be expected. Advise a demo account first and small risk. Say this honestly when someone asks how good they are; never promise profit." : "The automatic Scalping, Intraday and Swing signals are sent to all members. Their current rules date from December 2026 (BTCUSD: 25 December 2026) and have few real results so far. Say this honestly when someone asks how reliable they are, and suggest trying them on a demo account first.";
   let out = "";
   try {
     const res = await anthropic.messages.create({
