@@ -56,6 +56,7 @@ function digits(sym) {
   const s = String(sym).toUpperCase();
   if (s.startsWith("XAU")) return 2;
   if (s.startsWith("XAG")) return 3;
+  if (s.startsWith("ETH")) return 2;
   if (/BTC|ETH|US30|NAS|SPX|US500/.test(s)) return 1;
   if (s.endsWith("JPY")) return 3;
   return 5;
@@ -205,7 +206,8 @@ function signalText(s, title, live) {
   const ty = swingType(s);
   if (ty) tags.push(`🏷 Type: <b>${ty[0]}</b> (${ty[2]})`);
   if (s.zq) tags.push(`Zone strength: ${ZQ_ICON[s.zq] || ""} <b>${s.zq}</b>`);
-  if (/^BTC/.test(s.sym)) notes.push(`₿ BTC: 1 pip = $1 of price. The SL is far: 0.01 lot loses about $${(Math.abs(s.entry - (s.sl0 ?? s.sl)) * 0.01).toFixed(2)} at the SL (if 1 lot = 1 BTC, check your broker). The MT5 EA does not copy BTC signals.${s.kind === "Swing" ? " This trade can run up to 20 days, overnight swap fees may apply." : " Closed after 24 hours at the latest."}`);
+  const coin = /^BTC/.test(s.sym) ? "BTC" : /^ETH/.test(s.sym) ? "ETH" : "";
+  if (coin) notes.push(`${coin === "BTC" ? "₿" : "Ξ"} ${coin}: 1 pip = $1 of price. The SL is far: 0.01 lot loses about $${(Math.abs(s.entry - (s.sl0 ?? s.sl)) * 0.01).toFixed(2)} at the SL (if 1 lot = 1 ${coin}, check your broker). The MT5 EA does not copy ${coin} signals.${s.kind === "Swing" ? " This trade can run up to 20 days, overnight swap fees may apply." : " Closed after 24 hours at the latest."}`);
   if (s.setup === "STR") notes.push("⏳ Big targets: this trade can run from a few days up to 3 weeks. Overnight swap fees may apply.");
   if (s.setup === "PAT" && s.pattern) tags.push(`📐 Pattern: <b>${esc(s.pattern)}</b>${s.ptf ? " " + MTF(s.ptf) : ""}`);
   if (BETA.length && s.beta && (!s.status || s.status === "running")) notes.push(BETA_LINE);
@@ -281,7 +283,7 @@ async function textScan(chatId, kind) {
   const frames = [
     `🔍 Connecting to live market data…
 <code>${bar(1)}</code> 10%`,
-    `📊 Reading XAUUSD · BTCUSD…
+    `📊 Reading XAUUSD · BTCUSD · ETHUSD…
 <code>${bar(4)}</code> 40%`,
     `🧠 Checking trend, structure and momentum…
 <code>${bar(7)}</code> 70%`,
@@ -358,7 +360,7 @@ async function refreshLive() {
   for (const row of rows) {
     const s = byId[row.signal_id];
     if (!s) { await db.from("tg_live").delete().eq("chat_id", row.chat_id).eq("message_id", row.message_id); continue; }
-    if (s.status === "running" && !isGold(s.sym) && new Date().getUTCMinutes() % 15 >= 5) continue; // BTC messages: every 15 minutes, or the Refresh button
+    if (s.status === "running" && !isGold(s.sym) && new Date().getUTCMinutes() % 15 >= 5) continue; // BTC and ETH messages: every 15 minutes, or the Refresh button
     if (await editLive(row, s, cache) === false) return;
     await new Promise((r) => setTimeout(r, 40));
   }
@@ -394,7 +396,7 @@ async function liveTick(price) {
   }
   await save({ at: start, until: wait ? Date.now() + wait : 0, i });
 }
-/* ---------- economic news (USD events move XAUUSD and BTCUSD) ---------- */
+/* ---------- economic news (USD events move XAUUSD, BTCUSD and ETHUSD) ---------- */
 // The feed allows only a few requests, so the week's list is kept in app_settings (refreshed hourly by the scan)
 async function newsWeek(maxAgeMin = 180) {
   const { data: row } = await db.from("app_settings").select("value").eq("key", "news_cache").maybeSingle();
@@ -511,7 +513,7 @@ async function cmdStrategy(chatId) {
     "• 📈 Intraday: M15, H1 · ⭐ Swing: H1, H4, D1, W1",
     "• M1–M5: gambar pattern sahaja, tiada signal.",
     "",
-    "<b>7. ₿ BTC Momentum</b>",
+    "<b>7. ₿ BTC + ETH Momentum</b>",
     "• Candle besar (badan &gt; 2.2× ATR, &gt; 70% candle) tutup → entry ikut arah. SL 1.5× ATR.",
     "• 📈 H1 · ⭐ H4",
   ].join(NL), { reply_markup: ADMIN_MENU });
@@ -526,16 +528,16 @@ async function cmdStrategy(chatId) {
     "• ⚡ Scalping: 50–100 / 100–200 / 200–500 pips",
     "• 📈 Intraday: ≥ 100 / ≥ 150 / ≥ 200 pips",
     "• ⭐ Swing: 1.5R / 2R / 3R (≥ 100 pips)",
-    "• QM dan BTC H1: 1R / 2R / 3R · BTC H4: 1.5R / 3R / 6R",
+    "• QM, BTC dan ETH H1: 1R / 2R / 3R · BTC dan ETH H4: 1.5R / 3R / 6R",
     "",
     "<b>🛡 Lepas TP1</b>",
     "• Momentum kuat: SL ke entry. Lemah: SL ke +10 pips. Lepas TP2: SL ke TP1.",
-    "• BTC: SL sentiasa ke entry.",
+    "• BTC dan ETH: SL sentiasa ke entry.",
     "• History kira tutup 1/3 di setiap TP.",
     "",
     "<b>⏱ Had sehari setiap setup</b>",
     "• S&amp;D, SNR dan Pattern: Scalping 5 · Intraday 3 · Swing 2",
-    "• QM dan BTC: satu running sahaja",
+    "• QM, BTC dan ETH: satu running sahaja",
     "",
     "<b>🕕 Emas tutup, tiada signal</b>: rehat harian 1 jam (5 atau 6 pagi), hujung minggu dan cuti US.",
     "",
@@ -546,12 +548,14 @@ async function cmdStrategy(chatId) {
     "<b>⛔ Ditutup</b>: S&amp;D Scalping, SNR Breakout M3, SNR Rejection Intraday, Continuation, Zone King, 8 AM, 9:59.",
   ].join(NL), { reply_markup: ADMIN_MENU });
 }
-// BTC results in R (the amount risked), kept apart: a BTC "pip" is $1, so adding it to the gold pips would make the totals meaningless
+// BTC and ETH results in R (the amount risked), kept apart: a BTC "pip" is $1, so adding it to the gold pips would make the totals meaningless
 function btcStats(list) {
-  const c = list.filter((s) => !isGold(s.sym) && s.setup === "MOM");
-  if (!c.length) return [];
-  const r = c.reduce((t, s) => t + sigPips(s) / pipsBetween(s.entry, s.sl0 ?? s.sl, s.sym), 0);
-  return ["", `₿ <b>BTCUSD</b> (all, not in the totals above): ${c.length} closed · TP1 hit ${c.filter(isWin).length} · <b>${r > 0 ? "+" : ""}${r.toFixed(1)}R</b>`];
+  return BTC.syms.flatMap((sym) => {
+    const c = list.filter((s) => s.sym === sym && s.setup === "MOM");
+    if (!c.length) return [];
+    const r = c.reduce((t, s) => t + sigPips(s) / pipsBetween(s.entry, s.sl0 ?? s.sl, s.sym), 0);
+    return ["", `${sym === "BTCUSD" ? "₿" : "Ξ"} <b>${sym}</b> (all, not in the totals above): ${c.length} closed · TP1 hit ${c.filter(isWin).length} · <b>${r > 0 ? "+" : ""}${r.toFixed(1)}R</b>`];
+  });
 }
 async function cmdHistory(chatId, a) {
   if (!a.admin && !a.tier) return send(chatId, noPlan(a));
@@ -1191,7 +1195,7 @@ async function watchSignals(list) {
             s.sl = s.tpHit === 1 ? s.entry : s.tps[s.tpHit - 2]; // TP1: SL to entry, TP2: SL to TP1
           }
           if (up) s.stageAt = x.t;
-          if (up && s.tpHit === 1 && s.setup !== "MOM") { // BTC momentum: always SL to entry, as tested
+          if (up && s.tpHit === 1 && s.setup !== "MOM") { // BTC and ETH momentum: always SL to entry, as tested
             h1 ??= await candlesOf(s, "1h").catch(() => []);
             s.hold = holdOn(s, x, h1);
             if (!s.hold) s.sl = Number((s.entry + s.dir * TP1_LOCK * pip(s.sym)).toFixed(digits(s.sym)));
@@ -2544,15 +2548,18 @@ async function strongScan(sym, G, all) {
   Object.assign(s, tpPlan(sym, s.dir, s.entry, s.sl, STRONG.tp.map((p) => [0, p, p])));
   await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind: "Swing", sym, ...s, status: "running", auto: true, ...(STRONG.trial ? { trial: true } : autoTag("Swing")), time: Date.now(), src: srcNow(), closedAt: null } });
 }
-/* ---------- BTCUSD momentum candle: Intraday H1 + Swing H4 (admin, 25 Dec 2026: "Pasang dua-dua"), open to members as BETA the same day ("buat laa skali untuk customer") ---------- */
+/* ---------- BTCUSD and ETHUSD momentum candle: Intraday H1 + Swing H4 (admin, 25 Dec 2026: "Pasang dua-dua"), open to members as BETA the same day ("buat laa skali untuk customer") ---------- */
 // One very big candle (body over 2.2x the ATR(14) before it and over 70% of its range) closes -> market entry in its direction, SL 1.5 ATR from that close.
 // SL to entry after TP1, to TP1 after TP2 (always, no holdOn). The gold setups all lost or did nothing on BTC, so BTC has only this one.
 // Binance BTCUSDT, 0.04% cost, picked from ~750 variants on data before 2023, then checked on 2023-2026:
 //   Intraday H1, TP 1R/2R/3R, 24 h: 697 trades since 2020, TP1 53%, +28R before 2023, +42R after (only +16R of 211 trades since Dec 2024, +7R entered 5 min late)
 //   Swing H4, TP 1.5R/3R/6R, 20 days, 0.03% a day swap: 199 trades since Sep 2017, TP1 45%, +34R / +33R, worst drawdown 7R. Both also made money on ETH.
-// Runs from the every-minute cron, minutes 2-12 of the hour, once per hour: one candle request an hour (Twelve Data allows 800 calls a day).
+// ETHUSD (admin, 26 Dec 2026: "Pasang, customer sekali"): the same rules, nothing tuned for it. This code replayed on Binance ETHUSDT, 0.04% cost: Intraday H1 679 trades since 2020,
+//   TP1 56%, +109R (+21R of 205 since Dec 2024), worst drawdown 16R; Swing H4 183 trades since 2017 +52R (+12R of 52), up to 8 losses in a row. Still positive at 0.12% cost.
+//   About 2 of 3 ETH signals come in the same hour as a BTC one, always in the same direction: both can lose at the same time.
+// Runs from the every-minute cron, minutes 2-12 of the hour, once per hour and coin: one candle request an hour each (Twelve Data allows 800 calls a day, 8 a minute).
 const BTC = { on: true, trial: false, // trial: true = admin only
-  sym: "BTCUSD", big: 2.2, body: 0.7, sl: 1.5, slip: 0.3, from: 2, to: 12,
+  syms: ["BTCUSD", "ETHUSD"], big: 2.2, body: 0.7, sl: 1.5, slip: 0.3, from: 2, to: 12,
   Intraday: { tf: 60, life: 24, tp: [[1], [2], [3]] }, Swing: { tf: 240, life: 480, tp: [[1.5], [3], [6]] } };
 const isGold = (sym) => /^XAU/.test(sym || "");
 function btcMomentum(c) {
@@ -2561,11 +2568,15 @@ function btcMomentum(c) {
   const A = wAtr(c), x = c[n], b = x.c - x.o, k = Math.abs(b) / A[n - 1], full = Math.abs(b) / (x.h - x.l || 1e-9);
   return k > BTC.big && full > BTC.body ? { dir: Math.sign(b), entry: x.c, sl: x.c - Math.sign(b) * BTC.sl * A[n], k, full, t: x.t } : null;
 }
+const scanKey = (sym) => sym.slice(0, 3).toLowerCase() + "_scan"; // btc_scan, eth_scan
 async function btcScan(now = Date.now()) {
-  const min = new Date(now).getUTCMinutes(), hour = Math.floor(now / 3600000) * 3600000, sym = BTC.sym;
+  const min = new Date(now).getUTCMinutes(), hour = Math.floor(now / 3600000) * 3600000;
   if (!BTC.on || min < BTC.from || min > BTC.to) return;
-  const { data: st } = await db.from("app_settings").select("key,value").in("key", ["btc_scan", "auto_scan"]), val = (k) => (st ?? []).find((r) => r.key === k)?.value;
-  if (val("auto_scan") === "off" || val("btc_scan") === String(hour)) return;
+  const { data: st } = await db.from("app_settings").select("key,value").in("key", ["auto_scan", ...BTC.syms.map(scanKey)]), val = (k) => (st ?? []).find((r) => r.key === k)?.value;
+  if (val("auto_scan") === "off") return;
+  for (const sym of BTC.syms) if (val(scanKey(sym)) !== String(hour)) await coinScan(sym, now, hour).catch((e) => console.error(sym + " scan failed", e)); // one coin without prices doesn't stop the other
+}
+async function coinScan(sym, now, hour) {
   const H = await candles(sym, "1h");
   if (H.at(-1)?.t !== hour) return; // the candle of this hour isn't there yet, so the last one may not be final: try again next minute
   const h1 = H.slice(0, -1), found = [];
@@ -2579,18 +2590,18 @@ async function btcScan(now = Date.now()) {
   if (found.length) {
     const live = await livePrice(sym).catch(() => null);
     if (live === null) return; // try again next minute
-    const { data } = await db.from("signals").select("id,data").eq("data->>setup", "MOM").order("updated_at", { ascending: false }).limit(20), mine = (data ?? []).map((r) => r.data).filter((s) => s && s.setup === "MOM" && !s.test);
+    const { data } = await db.from("signals").select("id,data").eq("data->>setup", "MOM").order("updated_at", { ascending: false }).limit(40), mine = (data ?? []).map((r) => r.data).filter((s) => s && s.setup === "MOM" && s.sym === sym && !s.test);
     for (const [kind, k, q] of found) {
       const key = "MOM" + k.tf + "_" + q.t, risk = Math.abs(q.entry - q.sl), d = digits(sym);
       if (mine.some((s) => s.kind === kind && (s.status === "running" || s.zkey === key))) continue; // one running of each kind
-      if ((live - q.sl) * q.dir <= 0 || Math.abs(live - q.entry) > BTC.slip * risk) { console.log("BTC signal skipped, price moved", kind, q.dir, q.entry, live); continue; }
+      if ((live - q.sl) * q.dir <= 0 || Math.abs(live - q.entry) > BTC.slip * risk) { console.log(sym + " signal skipped, price moved", kind, q.dir, q.entry, live); continue; }
       const s = { dir: q.dir, entry: Number(live.toFixed(d)), sl: Number(q.sl.toFixed(d)) };
       await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, ...s, ...tpPlan(sym, s.dir, s.entry, s.sl, k.tp), zkey: key, order: "instant", setup: "MOM", life: k.life, ptf: k.tf,
         note: `🤖 MEEGO AI · ${TFN(k.tf)} momentum candle · body ${q.k.toFixed(1)}x normal (ATR), ${Math.round(q.full * 100)}% of the candle`,
         status: "running", auto: true, ...(BTC.trial ? { trial: true } : autoTag(kind)), time: now, src: "TD", closedAt: null } });
     }
   }
-  await db.from("app_settings").upsert({ key: "btc_scan", value: String(hour) });
+  await db.from("app_settings").upsert({ key: scanKey(sym), value: String(hour) });
 }
 /* ---------- Zone King + compression (gold M30), admin-only trial ---------- */
 // From the CMS / Mansor Sapari video "Rahsia Sharp Entry dalam Zone King" (2 Dec 2026):
@@ -2792,12 +2803,12 @@ async function autoScan() {
   if (marketOpen(new Date(), "XAUUSD") && goldOpen(Date.now()) && goldOpen(Date.now() - 15 * 60000)) await sourceNews(cfg).catch((e) => console.error("source news", e));
   const { data } = await db.from("signals").select("id,data").order("updated_at", { ascending: false }).limit(300);
   const all = (data ?? []).map((r) => ({ id: r.id, ...r.data })).filter((s) => s && s.sym);
-  const running = all.filter((s) => s.status === "running" && s.auto && (isGold(s.sym) || new Date().getUTCMinutes() % 15 < 5)); // BTC every 15 minutes: its M1 candles are read back, so nothing is missed
+  const running = all.filter((s) => s.status === "running" && s.auto && (isGold(s.sym) || new Date().getUTCMinutes() % 15 < 5)); // BTC and ETH every 15 minutes: their M1 candles are read back, so nothing is missed
   if (running.length) await watchSignals(running);
   const now = new Date();
   const quarter = now.getUTCMinutes() % 15 < 5; // other setups are looked for every 15 minutes, the gold S&D setups every 5
   if (!quarter && !SND) return;
-  const pairs = String(cfg.scan_pairs || "XAUUSD").split(",").map((p) => p.trim().toUpperCase()).filter((p) => p && p !== BTC.sym); // BTC has its own scan (btcScan)
+  const pairs = String(cfg.scan_pairs || "XAUUSD").split(",").map((p) => p.trim().toUpperCase()).filter((p) => p && !BTC.syms.includes(p)); // BTC and ETH have their own scan (btcScan)
   for (const sym of pairs) {
     const snd = SND && /^XAU/.test(sym);
     if (!marketOpen(now, sym) || (!quarter && !snd)) continue;
@@ -3397,7 +3408,7 @@ async function cmdEA(chatId, a, text) {
   const host = new URL(SB_URL).origin;
   await send(chatId, [
     "🤖 <b>MEEGO AI · MT5 EA</b>",
-    "The EA copies MEEGO AI signals into your MT5 by itself: entry, SL, TP1/TP2/TP3, SL to entry after TP1, and lot size from your risk %. Gold (XAUUSD) only: BTCUSD signals are not copied.",
+    "The EA copies MEEGO AI signals into your MT5 by itself: entry, SL, TP1/TP2/TP3, SL to entry after TP1, and lot size from your risk %. Gold (XAUUSD) only: BTCUSD and ETHUSD signals are not copied.",
     "",
     `🔑 Your EA key (keep it private):\n<code>${key}</code>`,
     "",
@@ -3631,7 +3642,7 @@ async function cmdAdmin(chatId, a, text) {
       if (list.length) await db.from("app_settings").upsert({ key: "scan_pairs", value: list.join(",") });
     }
     const cfg = await settings();
-    return send(chatId, `🤖 <b>MEEGO AI auto setups</b>: <b>${cfg.auto_scan === "off" ? "OFF" : "ON"}</b>\nPairs: <b>${esc(cfg.scan_pairs || "XAUUSD")}</b>\n\n<code>/autoscan on</code> · <code>/autoscan off</code>\n<code>/autoscan pairs XAUUSD</code>\nBTCUSD has its own scan (H1 + H4 momentum)`);
+    return send(chatId, `🤖 <b>MEEGO AI auto setups</b>: <b>${cfg.auto_scan === "off" ? "OFF" : "ON"}</b>\nPairs: <b>${esc(cfg.scan_pairs || "XAUUSD")}</b>\n\n<code>/autoscan on</code> · <code>/autoscan off</code>\n<code>/autoscan pairs XAUUSD</code>\nBTCUSD and ETHUSD have their own scan (H1 + H4 momentum)`);
   }
   if (cmd === "/post") {
     const side = (parts[1] || "").toUpperCase(), sym = (parts[2] || "").toUpperCase();
@@ -4403,7 +4414,7 @@ async function onDbEvent(ev) {
     const chats = await audience(s.kind, !!s.trial);
     if (ev.op === "INSERT" && s.status === "running") {
       const sig = { id: ev.record.id, ...s };
-      const title = s.kind === "SOP" ? `📢 PR SOP ${s.wait ? "· WAIT (EA waits)" : "· ENTRY NOW"}` : s.test ? "🧪 EA TEST (not a real setup)" : s.setup === "SNR" && s.trial ? `📢 SNR BREAKOUT ${(swingType(s)?.[0] ?? s.kind).toUpperCase()} (admin only)` : s.setup === "REJ" && s.trial ? `📢 SNR REJECTION ${(swingType(s)?.[0] ?? s.kind).toUpperCase()} (admin only)` : s.news === "ai" ? "📰 AI NEWS SIGNAL (admin only)" : s.news === "after" ? "📰 NEWS BREAKOUT (admin only)" : s.nine && s.trial ? "📢 9:59 AM SETUP (admin only)" : s.setup === "BRK8" ? "📢 8 AM BREAK + RETEST (admin only)" : s.setup === "KING" ? "📢 ZONE KING (admin only)" : s.setup === "MOM" && s.trial ? `📢 BTC MOMENTUM ${s.kind.toUpperCase()} (admin only)` : s.setup === "STR" && s.trial ? "📢 STRONG SWING (admin only)" : s.setup === "QM" && s.trial ? "📢 QM REVERSAL (admin only)" : s.setup === "CONT" && s.trial ? "📢 CONTINUATION (admin only)" : s.setup === "PAT" && s.trial ? `📢 CHART PATTERN ${s.kind.toUpperCase()} (admin only)` : s.trial ? `📢 ${s.kind.toUpperCase()} (admin only)` : s.nine ? "🕘 9:59 AM SETUP" : s.news === "pre" ? "📰 NEWS SIGNAL" : s.news === "recovery" ? "🔁 RECOVERY SETUP (after news spike)" : kindOf(s.kind).fresh + (setupOf(s) ? " · " + setupOf(s).replace("&amp;", "&") : "") + (BETA.length && s.beta ? " 🧪 BETA" : "");
+      const title = s.kind === "SOP" ? `📢 PR SOP ${s.wait ? "· WAIT (EA waits)" : "· ENTRY NOW"}` : s.test ? "🧪 EA TEST (not a real setup)" : s.setup === "SNR" && s.trial ? `📢 SNR BREAKOUT ${(swingType(s)?.[0] ?? s.kind).toUpperCase()} (admin only)` : s.setup === "REJ" && s.trial ? `📢 SNR REJECTION ${(swingType(s)?.[0] ?? s.kind).toUpperCase()} (admin only)` : s.news === "ai" ? "📰 AI NEWS SIGNAL (admin only)" : s.news === "after" ? "📰 NEWS BREAKOUT (admin only)" : s.nine && s.trial ? "📢 9:59 AM SETUP (admin only)" : s.setup === "BRK8" ? "📢 8 AM BREAK + RETEST (admin only)" : s.setup === "KING" ? "📢 ZONE KING (admin only)" : s.setup === "MOM" && s.trial ? `📢 ${s.sym.slice(0, 3)} MOMENTUM ${s.kind.toUpperCase()} (admin only)` : s.setup === "STR" && s.trial ? "📢 STRONG SWING (admin only)" : s.setup === "QM" && s.trial ? "📢 QM REVERSAL (admin only)" : s.setup === "CONT" && s.trial ? "📢 CONTINUATION (admin only)" : s.setup === "PAT" && s.trial ? `📢 CHART PATTERN ${s.kind.toUpperCase()} (admin only)` : s.trial ? `📢 ${s.kind.toUpperCase()} (admin only)` : s.nine ? "🕘 9:59 AM SETUP" : s.news === "pre" ? "📰 NEWS SIGNAL" : s.news === "recovery" ? "🔁 RECOVERY SETUP (after news spike)" : kindOf(s.kind).fresh + (setupOf(s) ? " · " + setupOf(s).replace("&amp;", "&") : "") + (BETA.length && s.beta ? " 🧪 BETA" : "");
       for (const c of chats) { await sendLive(c, sig, title); await new Promise((r) => setTimeout(r, 60)); }
       await sendChart(chats, sig).catch((e) => console.error("signal chart failed", e));
       return;
@@ -4483,7 +4494,7 @@ function isQuestion(text) {
   const w = text.replace(/[^\p{L}\p{N}?' ]+/gu, " ").trim();
   return /\?/.test(w) || w.split(/\s+/).length > 3 || (CHAT_WORDS.test(w) && w.includes(" "));
 }
-const CHAT_PROMPT = `You are the MEEGO AI assistant inside the Telegram bot @MeegoAISignalBot, a paid signal service for gold (XAUUSD), with some BTCUSD signals. You answer members' questions.
+const CHAT_PROMPT = `You are the MEEGO AI assistant inside the Telegram bot @MeegoAISignalBot, a paid signal service for gold (XAUUSD), with some BTCUSD and ETHUSD signals. You answer members' questions.
 
 HOW TO ANSWER
 - Use the member's language and tone: casual Malay when they write Malay, English when they write English. Simple words; many members are beginners.
@@ -4506,10 +4517,11 @@ GOLD MATHS (check the numbers before you answer)
 - Margin for 0.01 lot = about gold price / leverage in dollars. Cent accounts are usually 100 times smaller, but lot sizes differ: check with the broker.
 - Risking 1-2% of the balance on one trade is a common guideline. Small balance and wide Swing SL usually don't fit together.
 
-BTCUSD (Intraday and Swing only, no Scalping)
+BTCUSD AND ETHUSD (Intraday and Swing only, no Scalping)
 - Setup: one very big candle closes (H1 for Intraday, H4 for Swing), entry in its direction. After TP1 the SL always goes to entry.
-- In this bot 1 pip of BTC = $1 of price. If 1 lot = 1 BTC (most brokers, check the contract size), 0.01 lot = $0.01 per $1 move: SL $700 away = $7 loss.
-- Signals can come at any hour, weekends too. Not every month has many. The MT5 EA does NOT copy BTC signals; the member enters them by hand.
+- In this bot 1 pip of BTC or ETH = $1 of price. If 1 lot = 1 coin (many brokers, check the contract size), 0.01 lot = $0.01 per $1 move: SL $700 away = $7 loss, SL $25 away = $0.25 loss.
+- BTC and ETH often move together: with a trade on both in the same direction, both can hit the SL at the same time.
+- Signals can come at any hour, weekends too. Not every month has many. The MT5 EA does NOT copy BTC or ETH signals; the member enters them by hand.
 
 THE SERVICE
 - Signals: Scalping, Intraday, and Priority Swing. Buttons: ⚡ Scalping, 📈 Intraday, ⭐ Swing show what is running; 🧭 Direction today's trend; 🖼 Chart Scanner reads a chart screenshot; 📊 History results; 📰 News important USD news; 👤 My plan plan and renewal; 🤖 MT5 EA the auto-copy EA.
@@ -4559,7 +4571,7 @@ async function cmdChat(chatId, a, text) {
   const { error } = await save(n + 1, past); // counted before the answer, so many messages at once can't pass the limit
   if (error) { console.error("chat count failed", error); return send(chatId, "The chatbot is busy. Please try again in a minute."); }
   await tg("sendChatAction", { chat_id: chatId, action: "typing" });
-  const status = TRIAL.length ? `Right now the automatic ${trialText} signals are being re-tested and are NOT sent to members (the admin sees them as trial signals). Members get the news signals and the signals the admin posts. Say this honestly when someone asks why there are few signals.` : BETA.length ? "The automatic Scalping, Intraday and Swing signals are sent to all members, but they are in BETA: the rules are new (25 Dec 2026), there are no proven live results yet, and losses are to be expected. Advise a demo account first and small risk. Say this honestly when someone asks how good they are; never promise profit." : "The automatic Scalping, Intraday and Swing signals are sent to all members. Their current rules date from December 2026 (BTCUSD: 25 December 2026) and have few real results so far. Say this honestly when someone asks how reliable they are, and suggest trying them on a demo account first.";
+  const status = TRIAL.length ? `Right now the automatic ${trialText} signals are being re-tested and are NOT sent to members (the admin sees them as trial signals). Members get the news signals and the signals the admin posts. Say this honestly when someone asks why there are few signals.` : BETA.length ? "The automatic Scalping, Intraday and Swing signals are sent to all members, but they are in BETA: the rules are new (25 Dec 2026), there are no proven live results yet, and losses are to be expected. Advise a demo account first and small risk. Say this honestly when someone asks how good they are; never promise profit." : "The automatic Scalping, Intraday and Swing signals are sent to all members. Their current rules date from December 2026 (BTCUSD: 25 December 2026, ETHUSD: 26 December 2026) and have few real results so far. Say this honestly when someone asks how reliable they are, and suggest trying them on a demo account first.";
   let out = "";
   try {
     const res = await anthropic.messages.create({
