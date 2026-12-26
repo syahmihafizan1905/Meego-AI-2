@@ -284,7 +284,7 @@ async function textScan(chatId, kind) {
   const frames = [
     `🔍 Connecting to live market data…
 <code>${bar(1)}</code> 10%`,
-    `📊 Reading XAUUSD · BTCUSD · ETHUSD…
+    `📊 Reading gold · BTC · ETH · forex…
 <code>${bar(4)}</code> 40%`,
     `🧠 Checking trend, structure and momentum…
 <code>${bar(7)}</code> 70%`,
@@ -517,11 +517,13 @@ async function cmdStrategy(chatId) {
     "<b>7. ₿ BTC + ETH Momentum</b>",
     "• Candle besar (badan &gt; 2.2× ATR, &gt; 70% candle) tutup → entry ikut arah. SL 1.5× ATR.",
     "• 📈 H1 · ⭐ H4",
+    "",
+    "<b>8. 💱 EURUSD, GBPUSD, USDJPY Momentum</b> (⭐ H4)",
+    "• Candle besar yang sama, tapi mesti ikut trend (EMA50 / EMA200). SL 1× ATR, TP 1R / 2R / 3R.",
   ].join(NL), { reply_markup: ADMIN_MENU });
   await send(chatId, [ // its own message: Telegram allows 4,096 characters
     "<b>🔒 KAU SAHAJA (ujian)</b>",
     "• <b>SNR Swing</b> (Breakout + Rejection): D1 atau H4, hanya bila D1 tengah pullback.",
-    "• <b>💱 EURUSD, GBPUSD, USDJPY</b>: candle H4 besar ikut trend (EMA50 / EMA200) → entry. SL 1× ATR, TP 1R / 2R / 3R.",
     "• <b>💎 Strong Swing</b>: W1 arah → D1 pullback ke zone → H4 CHoCH/BOS + FVG. TP 800 / 1,150 / 1,500 pips.",
     "• <b>Selepas news</b>: actual, candle M15 pertama dan trend H1 sama arah → tunggu M15 tutup di luar candle news.",
     "• <b>🔮 AI forecast</b> untuk news akan datang.",
@@ -534,12 +536,12 @@ async function cmdStrategy(chatId) {
     "",
     "<b>🛡 Lepas TP1</b>",
     "• Momentum kuat: SL ke entry. Lemah: SL ke +10 pips. Lepas TP2: SL ke TP1.",
-    "• BTC dan ETH: SL sentiasa ke entry.",
+    "• BTC, ETH dan forex: SL sentiasa ke entry.",
     "• History kira tutup 1/3 di setiap TP.",
     "",
     "<b>⏱ Had sehari setiap setup</b>",
     "• S&amp;D, SNR dan Pattern: Scalping 5 · Intraday 3 · Swing 2",
-    "• QM, BTC dan ETH: satu running sahaja",
+    "• QM, BTC, ETH dan forex: satu running sahaja setiap pair",
     "",
     "<b>🕕 Emas tutup, tiada signal</b>: rehat harian 1 jam (5 atau 6 pagi), hujung minggu dan cuti US.",
     "",
@@ -2634,7 +2636,7 @@ async function momSave(sym, found, now, C) {
   }
   return true;
 }
-/* ---------- EURUSD, GBPUSD, USDJPY: H4 momentum candle with the trend, Swing (admin, 26 Dec 2026: "buat untuk gbpusd,usdjpy dan eurusd pulak"), admin-only trial ---------- */
+/* ---------- EURUSD, GBPUSD, USDJPY: H4 momentum candle with the trend, Swing (admin, 26 Dec 2026: "buat untuk gbpusd,usdjpy dan eurusd pulak"), open to members the same day ("Buka untuk customer") ---------- */
 // The gold setups and the BTC / ETH rules lose on forex. This one: the same big H4 candle (body over 2.2x ATR, over 70% of the range), only on the side of the trend (EMA50 above / below EMA200),
 // SL 1 ATR, TP 1R / 2R / 3R, SL to entry after TP1, 2 weeks at most. Found on EURUSD (1,326 rules tried), then used unchanged on the others. HFM H4 candles since Sep 2007, spread 1.2 / 1.6 / 1.4 pips:
 //   EURUSD 171 trades TP1 62% +54R, GBPUSD 178 53% +24R (flat since 2023), USDJPY 138 58% +31R. About 27 signals a year for all three, swap not counted.
@@ -2642,7 +2644,7 @@ async function momSave(sym, found, now, C) {
 //   7 other pairs that were never looked at, Jul 2023 - Dec 2026: 144 trades, +18R. H4 candles that start at other hours are weaker, so they must start at 17:00 New York (fxH4).
 //   When two or three pairs signal at the same moment (47 of 354 times) it was always the same side of the dollar: they can all lose together.
 // Every-minute cron, minutes 3-14 after an H4 candle closed: one candle request a pair, 6 times a day.
-const FXM = { on: true, trial: true, // trial: true = admin only
+const FXM = { on: true, trial: false, // trial: true = admin only
   syms: ["EURUSD", "GBPUSD", "USDJPY"], big: 2.2, body: 0.7, sl: 1, slip: 0.3, from: 3, to: 14, why: " with the trend",
   Swing: { tf: 240, life: 336, tp: [[1], [2], [3]] } };
 const isFx = (sym) => FXM.syms.includes(sym);
@@ -3500,7 +3502,7 @@ async function cmdEA(chatId, a, text) {
   const host = new URL(SB_URL).origin;
   await send(chatId, [
     "🤖 <b>MEEGO AI · MT5 EA</b>",
-    "The EA copies MEEGO AI signals into your MT5 by itself: entry, SL, TP1/TP2/TP3, SL to entry after TP1, and lot size from your risk %. Gold (XAUUSD) only: BTCUSD and ETHUSD signals are not copied.",
+    "The EA copies MEEGO AI signals into your MT5 by itself: entry, SL, TP1/TP2/TP3, SL to entry after TP1, and lot size from your risk %. Gold (XAUUSD) only: BTCUSD, ETHUSD and forex signals are not copied.",
     "",
     `🔑 Your EA key (keep it private):\n<code>${key}</code>`,
     "",
@@ -4587,7 +4589,7 @@ function isQuestion(text) {
   const w = text.replace(/[^\p{L}\p{N}?' ]+/gu, " ").trim();
   return /\?/.test(w) || w.split(/\s+/).length > 3 || (CHAT_WORDS.test(w) && w.includes(" "));
 }
-const CHAT_PROMPT = `You are the MEEGO AI assistant inside the Telegram bot @MeegoAISignalBot, a paid signal service for gold (XAUUSD), with some BTCUSD and ETHUSD signals. You answer members' questions.
+const CHAT_PROMPT = `You are the MEEGO AI assistant inside the Telegram bot @MeegoAISignalBot, a paid signal service for gold (XAUUSD), with some BTCUSD, ETHUSD and forex (EURUSD, GBPUSD, USDJPY) signals. You answer members' questions.
 
 HOW TO ANSWER
 - Use the member's language and tone: casual Malay when they write Malay, English when they write English. Simple words; many members are beginners.
@@ -4615,6 +4617,13 @@ BTCUSD AND ETHUSD (Intraday and Swing only, no Scalping)
 - In this bot 1 pip of BTC or ETH = $1 of price. If 1 lot = 1 coin (many brokers, check the contract size), 0.01 lot = $0.01 per $1 move: SL $700 away = $7 loss, SL $25 away = $0.25 loss.
 - BTC and ETH often move together: with a trade on both in the same direction, both can hit the SL at the same time.
 - Signals can come at any hour, weekends too. Not every month has many. The MT5 EA does NOT copy BTC or ETH signals; the member enters them by hand.
+
+EURUSD, GBPUSD AND USDJPY (Swing only)
+- Setup: one very big H4 candle closes in the direction of the trend (EMA50 above or below EMA200), entry in its direction. TP1 / TP2 / TP3 are 1x, 2x and 3x the risk. After TP1 the SL goes to entry. A trade can run up to 2 weeks, overnight swap fees may apply.
+- 1 pip = 0.0001 (USDJPY: 0.01). If 1 lot = 100,000 (standard account), 0.01 lot = $0.10 per pip on EURUSD and GBPUSD, and about 1000 x 0.01 / price dollars per pip on USDJPY ($0.06 when the price is 160). Example: EURUSD, SL 30 pips, 0.01 lot = $3 loss.
+- These signals are rare: a few a month at most, some months none. Checked 6 times a day when an H4 candle closes, Monday to Friday.
+- All three depend on the US dollar: with trades on two or three pairs at the same time, they can all hit the SL together.
+- The MT5 EA does NOT copy forex signals; the member enters them by hand.
 
 THE SERVICE
 - Signals: Scalping, Intraday, and Priority Swing. Buttons: ⚡ Scalping, 📈 Intraday, ⭐ Swing show what is running; 🧭 Direction today's trend; 🖼 Chart Scanner reads a chart screenshot; 📊 History results; 📰 News important USD news; 👤 My plan plan and renewal; 🤖 MT5 EA the auto-copy EA.
@@ -4664,7 +4673,7 @@ async function cmdChat(chatId, a, text) {
   const { error } = await save(n + 1, past); // counted before the answer, so many messages at once can't pass the limit
   if (error) { console.error("chat count failed", error); return send(chatId, "The chatbot is busy. Please try again in a minute."); }
   await tg("sendChatAction", { chat_id: chatId, action: "typing" });
-  const status = TRIAL.length ? `Right now the automatic ${trialText} signals are being re-tested and are NOT sent to members (the admin sees them as trial signals). Members get the news signals and the signals the admin posts. Say this honestly when someone asks why there are few signals.` : BETA.length ? "The automatic Scalping, Intraday and Swing signals are sent to all members, but they are in BETA: the rules are new (25 Dec 2026), there are no proven live results yet, and losses are to be expected. Advise a demo account first and small risk. Say this honestly when someone asks how good they are; never promise profit." : "The automatic Scalping, Intraday and Swing signals are sent to all members. Their current rules date from December 2026 (BTCUSD: 25 December 2026, ETHUSD: 26 December 2026) and have few real results so far. Say this honestly when someone asks how reliable they are, and suggest trying them on a demo account first.";
+  const status = TRIAL.length ? `Right now the automatic ${trialText} signals are being re-tested and are NOT sent to members (the admin sees them as trial signals). Members get the news signals and the signals the admin posts. Say this honestly when someone asks why there are few signals.` : BETA.length ? "The automatic Scalping, Intraday and Swing signals are sent to all members, but they are in BETA: the rules are new (25 Dec 2026), there are no proven live results yet, and losses are to be expected. Advise a demo account first and small risk. Say this honestly when someone asks how good they are; never promise profit." : "The automatic Scalping, Intraday and Swing signals are sent to all members. Their current rules date from December 2026 (BTCUSD: 25 December 2026, ETHUSD and forex: 26 December 2026) and have few real results so far. Say this honestly when someone asks how reliable they are, and suggest trying them on a demo account first.";
   let out = "";
   try {
     const res = await anthropic.messages.create({
