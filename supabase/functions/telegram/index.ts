@@ -3814,6 +3814,7 @@ async function cmdAdmin(chatId, a, text) {
   }
   if (cmd === "/pattern") return cmdPattern(chatId, (parts[1] || "").toLowerCase());
   if (cmd === "/data") return cmdData(chatId, (parts[1] || "").toLowerCase());
+  if (cmd === "/session") return cmdSession(chatId);
   if (cmd === "/customers") return cmdCustomers(chatId);
   if (cmd === "/autoscan") {
     const opt = (parts[1] || "").toLowerCase();
@@ -4734,6 +4735,7 @@ async function onDbEvent(ev) {
     if (NINE_ON) await nineSetup().catch((e) => console.error("9:59 setup failed", e));
     if (EIGHT_ON) await eightSetup().catch((e) => console.error("8 AM break setup failed", e));
     await newsAlert().catch((e) => console.error("news alert failed", e));
+    await sessionAlert().catch((e) => console.error("session reminder failed", e));
     await btcScan().catch((e) => console.error("BTC scan failed", e));
     await fxScan().catch((e) => console.error("forex scan failed", e));
     return newsForecast().catch((e) => console.error("news forecast failed", e)); // last: the AI can take 2 minutes
@@ -4754,6 +4756,80 @@ async function onDbEvent(ev) {
       if (u.plan_end === yesterday) await send(u.chat_id, `Your <b>${esc(u.tier)}</b> plan has ended. Tap below to renew.`, renew);
     }
     if (expiring.length) for (const ad of admins) await send(ad.chat_id, `⏰ Plans ending in 3 days:\n${expiring.map((u) => `${esc(nameOf(u))} · ${esc(u.tier)} · <code>${u.chat_id}</code>`).join("\n")}`);
+  }
+}
+
+/* ---------- session reminder: a banner 10 minutes before the Asia, London and US session (admin, 28 Dec 2026) ---------- */
+// Opening times in the city's own clock, so summer time is right by itself: Tokyo 9:00 (8:00 AM in Malaysia), London 8:00 (4:00 / 3:00 PM), New York 8:00 (9:00 / 8:00 PM).
+// To the admin and members with an active plan. Not when gold is closed, no US reminder on a US holiday. Checked every minute with the news, each session once a day.
+const SESSIONS = [
+  { id: "asia", name: "ASIA", flag: "🌏", zone: "Asia/Tokyo", h: 9 },
+  { id: "london", name: "LONDON", flag: "🇬🇧", zone: "Europe/London", h: 8 },
+  { id: "us", name: "US", flag: "🇺🇸", zone: "America/New_York", h: 8 },
+];
+const SES = { before: 10, news: 6 * 3600000, pic: "v1" }; // pic: change it when the pictures in public/media are replaced
+const cityClock = (t, zone) => { const [h, m] = new Date(t).toLocaleTimeString("en-GB", { timeZone: zone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).split(":").map(Number); return h * 60 + m; };
+const myClock = (t) => new Date(t).toLocaleTimeString("en-US", { timeZone: "Asia/Kuala_Lumpur", hour: "numeric", minute: "2-digit" }).replace(/\s/g, " "); // 9:00 PM
+// The session that opens within the next minutes, or null
+function sessionNext(now) {
+  for (const s of SESSIONS) {
+    const left = s.h * 60 - cityClock(now, s.zone), open = Math.floor(now / 60000) * 60000 + left * 60000;
+    if (left < 1 || left > SES.before || !goldOpen(open) || !goldOpen(open + 30 * 60000)) continue;
+    const ny = new Date(open - 5 * 3600000); // the New York date
+    if (s.id === "us" && goldHolidays(ny.getUTCFullYear())[ny.getUTCMonth() * 100 + ny.getUTCDate()] !== undefined) continue;
+    return { ...s, left, open };
+  }
+  return null;
+}
+function sessionText(s, news = []) {
+  const at = [...new Set(news.map((e) => e.t))].slice(0, 2);
+  return [
+    `${s.flag} <b>${s.name} SESSION STARTS IN ${s.left} MINUTE${s.left > 1 ? "S" : ""}</b>`,
+    `🕘 ${myClock(s.open)} Malaysia time`,
+    "",
+    "🔔 Unmute MEEGO AI so you don't miss the next signal.",
+    ...at.map((t) => `🔴 USD news ${myClock(t)}: ${news.filter((e) => e.t === t).slice(0, 2).map((e) => esc(e.title)).join(", ")}`),
+    "",
+    "⚠️ Spreads can be wider at the open. Keep your lot size small.",
+  ].join("\n");
+}
+// The picture is uploaded to Telegram once, then sent again by its file_id. No picture: the text alone, so the reminder always arrives
+async function sendSession(chats, s, text) {
+  const key = `photo_session_${SES.pic}_${s.id}`, extra = { caption: text, parse_mode: "HTML" };
+  let id = (await db.from("app_settings").select("value").eq("key", key).maybeSingle()).data?.value ?? null, file = null;
+  for (const c of chats) {
+    let r = id ? await tg("sendPhoto", { chat_id: c, photo: id, ...extra }) : { ok: false };
+    const gone = r.error_code === 403; // this member blocked the bot
+    if (!r.ok && !gone) {
+      file ??= await fetch(`${MEDIA}meego-session-${s.id}.jpg`).then((x) => (x.ok ? x.blob() : false)).catch(() => false);
+      if (file) {
+        const fd = new FormData();
+        for (const [k, v] of Object.entries({ chat_id: String(c), ...extra })) fd.append(k, v);
+        fd.append("photo", new File([file], `meego-session-${s.id}.jpg`, { type: "image/jpeg" }));
+        r = await fetch(`https://api.telegram.org/bot${TOKEN}/sendPhoto`, { method: "POST", body: fd }).then((x) => x.json()).catch(() => ({ ok: false }));
+        const got = r.result?.photo?.at(-1)?.file_id;
+        if (r.ok && got && got !== id) { id = got; await db.from("app_settings").upsert({ key, value: id }); }
+      }
+      if (!r.ok && r.error_code !== 403) await send(c, text);
+    }
+    await new Promise((ok) => setTimeout(ok, 60));
+  }
+}
+const sessionNews = async (from) => (await newsWeek(100000).catch(() => [])).filter((e) => e.impact === "High" && e.t >= from && e.t < from + SES.news);
+async function sessionAlert() {
+  const now = Date.now(), s = sessionNext(now);
+  if (!s) return;
+  const cfg = await settings(), key = `${s.id}|${new Date(s.open).toISOString().slice(0, 10)}`;
+  if (cfg.session_alert === "off" || cfg.session_sent === key) return;
+  await db.from("app_settings").upsert({ key: "session_sent", value: key }); // first, so that it can never go out twice
+  await sendSession(await audience("Intraday"), s, sessionText(s, await sessionNews(now)));
+}
+// Admin: /session = see the three reminders (only the admin gets them)
+async function cmdSession(chatId) {
+  for (const s of SESSIONS) {
+    let t = Math.floor(Date.now() / 60000) * 60000 + 60000;
+    for (let i = 0; i < 1440 && cityClock(t, s.zone) !== s.h * 60; i++) t += 60000;
+    await sendSession([chatId], s, sessionText({ ...s, left: SES.before, open: t }, await sessionNews(t - SES.before * 60000)));
   }
 }
 
@@ -4909,7 +4985,7 @@ ${GUIDE.en.replace(/<[^>]+>/g, "")}
 THE SERVICE
 - Signals: Scalping, Intraday, and Priority Swing. Buttons: ⚡ Scalping, 📈 Intraday, ⭐ Swing show what is running; 🧭 Direction today's trend; 🖼 Chart Scanner reads a chart screenshot; 📊 History results; 📰 News important USD news; 👤 My plan plan and renewal; 🤖 MT5 EA the auto-copy EA; 📖 How to use the steps for using the bot.
 - __STATUS__
-- Also sent by itself: chart pattern pictures (M3 to W1; FORMING and CONFIRMED are information, the signal is a separate message and only on M15 and up), news messages for 🔴 USD news (AI forecast about a day before, plan 1 hour before, signal 2 minutes before, result afterwards, sometimes a breakout signal after the news). With no running setup, the ⚡ 📈 ⭐ buttons show a ZONE MAPPING: the strongest supply and demand zone, resistance on the tip of an A and support on the tip of a V of the closing prices. It is not an entry signal. The AI forecast is new and has very few results yet.
+- Also sent by itself: a reminder with a picture 10 minutes before each session opens (Asia 8:00 AM, London 4:00 PM or 3:00 PM in summer, US 9:00 PM or 8:00 PM in summer, Malaysia time); chart pattern pictures (M3 to W1; FORMING and CONFIRMED are information, the signal is a separate message and only on M15 and up), news messages for 🔴 USD news (AI forecast about a day before, plan 1 hour before, signal 2 minutes before, result afterwards, sometimes a breakout signal after the news). With no running setup, the ⚡ 📈 ⭐ buttons show a ZONE MAPPING: the strongest supply and demand zone, resistance on the tip of an A and support on the tip of a V of the closing prices. It is not an entry signal. The AI forecast is new and has very few results yet.
 - Signal messages: Entry, entry zone, TP1, TP2, TP3 and SL. At TP1: close half, secure the profit and set breakeven. The bot then says which: HOLD (SL to entry, momentum is still good, aim for TP2/TP3) or PROTECT (SL to entry +10 pips, momentum is weak), so the rest should close around break-even at worst; after TP2 it goes to TP1. The pips in History are counted with 1/3 closed at each TP, so a member who closes half at TP1 can get a slightly different result. "Running pips" is the profit now, "Floating pips" a loss now.
 - Labels on some signals: AI Confidence = how often similar setups reached TP1 in past data, not a promise. Quality Setup A+ (best) to D comes from the same past data. Expected Move = how far similar trades usually went before the SL. Zone strength STRONGEST / STRONG / WEAK is about the zone only. ⭐ TOP SETUP = Quality A or A+ and AI Confidence 50% or more (Swing: Quality A or A+). In past data these did better than the rest, but about half of them still did not reach TP1, so it is not a promise. Signals without it are normal signals; news, crypto and forex signals have no rating, so they never show it.
 - Plans: Basic, Pro and Ultimate have the SAME access; only the number of days and the price differ, see PRICES. Days left are kept when a member renews or changes plan. Renew: 👤 My plan > Renew > choose a plan > choose the payment method; the bot sends that QR and account number; pay the exact amount, send the receipt here, the admin approves. Never give a bank account number yourself.
@@ -4986,6 +5062,7 @@ const SWITCHES = {
   chatbot: { name: "💬 Chatbot", key: "chatbot", on: (c) => c.chatbot !== "off" },
   autoscan: { name: "🤖 Auto setups", key: "auto_scan", on: (c) => c.auto_scan !== "off" },
   pattern: { name: "📐 Chart patterns", key: "patterns", on: (c) => c.patterns !== "off" },
+  session: { name: "🕘 Session reminder", key: "session_alert", on: (c) => c.session_alert !== "off" },
   data: { name: "📡 Broker data", key: "", on: (c) => c.data_source === "broker" },
 };
 const SET_BACK = [{ text: "⬅️ Settings", callback_data: "set|home" }];
@@ -5013,7 +5090,7 @@ async function setHome(chatId, msgId) {
   ].join("\n"), [
     [{ text: "💰 Prices & days", callback_data: "set|prices" }, { text: "🏦 Bank account", callback_data: "set|bank" }],
     [{ text: "📲 QR", callback_data: "set|qr" }, { text: "👀 Customer view", callback_data: "set|view" }],
-    sw.slice(0, 2), sw.slice(2),
+    sw.slice(0, 2), sw.slice(2, 4), sw.slice(4),
     [{ text: "🧾 Payments", callback_data: "set|payments" }, { text: "📊 Members", callback_data: "set|members" }],
     [{ text: "📣 Announcement", callback_data: "set|ann" }],
   ]);
@@ -5197,7 +5274,7 @@ async function onMessage(msg) {
   if (/^\/ask\b/.test(t)) return cmdChat(chatId, a, said);
   if (t.includes("ask meego ai") && !ask) return cmdChat(chatId, a, "");
   if (ask) return cmdChat(chatId, a, text);
-  if (/^\/(admin|activate|renew|remove|customers|post|close|announce|members|autoscan|setbank|addbank|setprice|payments|testsignal|testend|data|pattern)\b/.test(t)) return cmdAdmin(chatId, a, text);
+  if (/^\/(admin|activate|renew|remove|customers|post|close|announce|members|autoscan|setbank|addbank|setprice|payments|testsignal|testend|data|pattern|session)\b/.test(t)) return cmdAdmin(chatId, a, text);
   if (t === "/ea" || t.startsWith("/ea ") || t.startsWith("/ea@") || t.includes("mt5")) return cmdEA(chatId, a, t);
   if (t.startsWith("/scanner") || t.includes("chart scanner")) {
     if (!a.admin && !a.tier) return send(chatId, noPlan(a));
