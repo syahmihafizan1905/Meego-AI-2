@@ -423,7 +423,7 @@ async function cmdNews(chatId, a) {
   const my = (t) => new Date(t + 8 * 3600000);
   const todayStart = new Date(my(Date.now()).toISOString().slice(0, 10) + "T00:00:00Z").getTime() - 8 * 3600000;
   const shown = list.filter((e) => e.t >= todayStart);
-  if (!shown.length) return send(chatId, "📰 <b>MEEGO AI · News</b>\n\nNo more important USD news this week. ✅", a.admin ? NH_BTN : {});
+  if (!shown.length) return send(chatId, "📰 <b>MEEGO AI · News</b>\n\nNo more important USD news this week. ✅", NH_BTN);
   const lines = ["📰 <b>MEEGO AI · News (USD)</b>", "Malaysia time · 🔴 high impact · 🟠 medium"];
   const next = shown.find((e) => e.impact === "High" && e.t > Date.now());
   if (next && next.t - Date.now() < 3 * 3600000) lines.push("", `⚠️ Next 🔴 news: <b>${esc(next.title)}</b> in <b>${Math.max(1, Math.round((next.t - Date.now()) / 60000))} min</b>`);
@@ -443,7 +443,7 @@ async function cmdNews(chatId, a) {
     }
   }
   lines.push("", "F = forecast · P = previous", "🔮 The early call can change. The final call comes 2 min before 🔴 news.");
-  return send(chatId, lines.join("\n"), a.admin ? NH_BTN : {});
+  return send(chatId, lines.join("\n"), NH_BTN);
 }
 // Malaysia date of a time, e.g. "Wed, 25 Nov 2026"
 const myDay = (t, o = { weekday: "short", day: "numeric", month: "short", year: "numeric" }) => new Date(t + 8 * 3600000).toLocaleDateString("en-GB", { ...o, timeZone: "UTC" });
@@ -522,7 +522,7 @@ async function cmdStrategy(chatId) {
     "• Candle besar yang sama, tapi mesti ikut trend (EMA50 / EMA200). SL 1× ATR, TP 1R / 2R / 3R.",
   ].join(NL), { reply_markup: ADMIN_MENU });
   await send(chatId, [ // its own message: Telegram allows 4,096 characters
-    "<b>🔒 KAU SAHAJA (ujian)</b>",
+    "<b>👥 KE CUSTOMER JUGA</b> (dibuka 28 Dis, keputusan sebenar masih sikit)",
     "• <b>SNR Swing</b> (Breakout + Rejection): D1 atau H4, hanya bila D1 tengah pullback.",
     "• <b>💎 Strong Swing</b>: W1 arah → D1 pullback ke zone → H4 CHoCH/BOS + FVG. TP 800 / 1,150 / 1,500 pips.",
     "• <b>Selepas news</b>: actual, candle M15 pertama dan trend H1 sama arah → tunggu M15 tutup di luar candle news.",
@@ -1279,11 +1279,10 @@ const goldTxt = (d) => (d > 0 ? "🟢 UP" : d < 0 ? "🔴 DOWN" : "⚪ Not clear
 // The two lines that explain a call (admin, 24 Dec 2026: "nampak serabut, bagi kemas")
 const newsWhy = (p) => [`📊 Forecast: gold ${goldTxt(-Math.sign(p.usd))}`, `📈 H1 chart: gold ${p.chart ? goldTxt(p.chart) : "⚪ Sideways"}`];
 const newsWait = (p) => (p.lean ? "The forecast and the chart don't agree." : "There is no clear direction.");
-// Same news message for everyone; the admin also gets a line about the after-news setup while it is on trial
-async function newsSend(lines, adminLine) {
-  const admins = new Set(await adminIds());
+// Same news message for everyone
+async function newsSend(lines, last) {
   for (const c of await audience("Scalping")) {
-    await send(c, [...lines, ...(adminLine && admins.has(c) ? ["", adminLine] : [])].join("\n"));
+    await send(c, [...lines, ...(last ? ["", last] : [])].join("\n"));
     await new Promise((r) => setTimeout(r, 60));
   }
 }
@@ -1326,7 +1325,7 @@ async function newsAfter() {
   if (!b) return;
   const keys = NA.keys.filter((k) => near.some((e) => e.t === t0 && NEWS_INFO[k].is.test(e.title))), p = (v) => `<code>${px(v, "XAUUSD")}</code>`, side = (d) => (d > 0 ? "BUY" : "SELL"), late = now >= t0 + end - 60000;
   const save = () => db.from("app_settings").upsert({ key: "news_after", value: JSON.stringify(st) });
-  const tell = async (l) => { for (const id of await adminIds()) await send(id, [`📰 <b>AFTER THE NEWS</b> · ${esc(keys.join(" + "))} ${myTime(t0)}`, "", ...l].join("\n")); };
+  const tell = async (l) => { for (const id of await audience("Scalping")) await send(id, [`📰 <b>AFTER THE NEWS</b> · ${esc(keys.join(" + "))} ${myTime(t0)}`, "", ...l].join("\n")); };
   const stop = async (why) => { st.done = true; await save(); return tell(["👉 ⚪ <b>NO ENTRY</b>", why]); };
   if (!b.dir || b.dir !== b.trend) return stop(!b.dir ? "The first M15 candle closed flat." : `The first M15 candle closed ${b.dir > 0 ? "up" : "down"}, but the H1 trend is ${b.trend > 0 ? "up" : "down"}.`);
   // the numbers: asked again every minute until all of them are published
@@ -1354,7 +1353,7 @@ async function newsAfter() {
   if (error) return;
   await db.from("signals").insert({ id: crypto.randomUUID(), data: {
     kind: "Scalping", sym: "XAUUSD", dir, entry, sl, ...tpPlan("XAUUSD", dir, entry, sl), order: "instant", life: NA.life,
-    news: "after", newsAt: t0, trial: true, note: `🤖 MEEGO AI · After ${keys.join(" + ")} · breakout with the H1 trend`,
+    news: "after", newsAt: t0, note: `🤖 MEEGO AI · After ${keys.join(" + ")} · breakout with the H1 trend`,
     status: "running", auto: true, time: Date.now(), src: srcNow(), closedAt: null } });
 }
 async function newsAlert() {
@@ -1593,7 +1592,7 @@ async function newsReview() {
     saved[key] = [row, ...(saved[key] ?? [])].slice(0, 40);
     await db.from("app_settings").upsert({ key: "news_hist", value: JSON.stringify(saved) }); // first, so it is never sent twice
     const mark = await fcScore(ev.t, mv).catch((e) => { console.error("forecast score", e); return []; });
-    for (const id of await adminIds()) await send(id, [`🔎 <b>NEWS RESULT · ${esc(info.name)}</b>`, "", ...nhLines(key, nhParse(row)), ...mark].join("\n"), { reply_markup: { inline_keyboard: [[{ text: `📚 Past ${key}`, callback_data: `nh|${key}|0` }]] } });
+    for (const id of await audience("Scalping")) await send(id, [`🔎 <b>NEWS RESULT · ${esc(info.name)}</b>`, "", ...nhLines(key, nhParse(row)), ...mark].join("\n"), { reply_markup: { inline_keyboard: [[{ text: `📚 Past ${key}`, callback_data: `nh|${key}|0` }]] } });
   }
 }
 /* ---------- 🔮 Forecast + trial signal for the next news (admin only, 25 Dec 2026) ---------- */
@@ -1758,12 +1757,13 @@ async function fcMake(n, final) {
 }
 const FC_BTN = { disable_web_page_preview: true, reply_markup: { inline_keyboard: [[{ text: "🔎 Past news", callback_data: "nh|home" }]] } };
 const fcError = (e) => (/not enabled/i.test(String(e?.message)) ? "web search is turned off in the Claude Console" : /credit/i.test(String(e?.message)) ? "the Anthropic credit balance is too low" : e instanceof Anthropic.AuthenticationError ? "the Anthropic API key is invalid" : "the AI didn't answer in time");
-// The button: show the saved forecast, or make one now
-async function fcButton(chatId) {
+// The button: show the saved forecast, or make one now (admin only: every new forecast costs AI credit)
+async function fcButton(chatId, a) {
   const n = await fcNext();
   if (!n) return send(chatId, "🔮 No 🔴 news to forecast in this week's calendar. The new week appears on Sunday.");
   const { cur } = await fcState();
-  if (cur?.t === n.t && Date.now() - cur.at < 60 * 60000) return send(chatId, fcText(cur), FC_BTN);
+  if (cur?.t === n.t && (!a.admin || Date.now() - cur.at < 60 * 60000)) return send(chatId, fcText(cur), FC_BTN);
+  if (!a.admin) return send(chatId, `🔮 The forecast for <b>${esc(n.keys.join(" + "))}</b> comes here by itself, about a day before the news.`);
   const tr = await fcTry(n.t, "button");
   if (!tr) return send(chatId, "🔮 A forecast is being made already. Please wait a minute.");
   await send(chatId, "🔮 Reading the data for the next news. This takes about 1-2 minutes...");
@@ -1793,7 +1793,7 @@ async function newsForecast() {
   if (!nth) return;
   try {
     const c = await fcMake(n, final);
-    for (const id of await adminIds()) await send(id, fcText(c), FC_BTN);
+    for (const id of await audience("Scalping")) await send(id, fcText(c), FC_BTN);
   } catch (e) {
     console.error("forecast failed", e);
     if (nth >= FC.tries && !mine) for (const id of await adminIds()) await send(id, `⚠️ No news forecast for ${esc(n.keys.join(" + "))}: ${esc(fcError(e))}.`);
@@ -1809,8 +1809,10 @@ async function fcSignal(c) {
   const m15 = await candles("XAUUSD", "15min"), a = atr(m15.slice(0, -1)), price = await livePrice("XAUUSD").catch(() => null);
   if (!price || !a) { for (const id of await adminIds()) await send(id, "🔮 No AI news signal: the live price isn't available right now."); return; }
   const d = digits("XAUUSD"), entry = Number(price.toFixed(d)), sl = Number((price - dir * FC.sl * a).toFixed(d));
+  // the before-news signal goes out in the same minute: when that one points the other way, this one stays with the admin, so customers never get BUY and SELL together
+  const against = predictNews(c.evs, await candles("XAUUSD", "1h").catch(() => [])).dir === -dir;
   await db.from("signals").insert({ id: crypto.randomUUID(), data: {
-    kind: "Scalping", sym: "XAUUSD", dir, entry, sl, ...tpPlan("XAUUSD", dir, entry, sl), order: "instant", news: "ai", newsAt: c.t, life: FC.life, trial: true,
+    kind: "Scalping", sym: "XAUUSD", dir, entry, sl, ...tpPlan("XAUUSD", dir, entry, sl), order: "instant", news: "ai", newsAt: c.t, life: FC.life, ...(against ? { trial: true } : {}),
     note: `🤖 MEEGO AI · AI forecast ${fcPct(c.up)}% before ${c.keys.join(" + ")}`, status: "running", auto: true, time: Date.now(), src: srcNow(), closedAt: null } });
 }
 // After the result: was the forecast right? Kept for the record and for the next forecast.
@@ -2283,9 +2285,19 @@ function vaPoints(x, a, { k, w, d } = VA) {
     for (let j = i + 1; j <= Math.min(n - 1, i + w); j++) if ((x[j].c - x[q].c) * side > 0) q = j;
     if ((x[p].c - c) * side < d * a || (x[q].c - c) * side < d * a) continue;
     const near = x.slice(i - 1, i + 2);
-    out.push({ v: side > 0 ? Math.min(...near.map((y) => y.l)) : Math.max(...near.map((y) => y.h)), c, hi: side < 0, t: [x[p].t, x[i].t, x[q].t] });
+    out.push({ v: side > 0 ? Math.min(...near.map((y) => y.l)) : Math.max(...near.map((y) => y.h)), c, hi: side < 0, t: [x[p].t, x[i].t, x[q].t], i, d: [((x[p].c - c) * side) / a, ((x[q].c - c) * side) / a] });
   }
   return out;
+}
+// SNR lines of the zone mapping, drawn like the admin does (his line chart of 25 Dec 2026, H1: red on the close 3643.56, blue on the close 3612.57):
+// resistance = the tip of an A, support = the tip of a V on closing prices, and no candle has closed through it since. d = move in / out in ATR.
+// MT5 gold M15 / H1 / H4 against the old line (average of the wicks): the line holds as often (48 / 47 / 45% against 50 / 43 / 47%), and there is almost
+// always one (none 8-9% against 30-34%). The SNR signals keep snrLevels: with lines on the tips the same tests fell from +30.0R to -6.7R / -0.5R.
+const TIP = { k: 2, w: 6, d: 0.4, out: 0.5, sum: 1.25 };
+function snrTips(c) {
+  const x = c.slice(-SNRB.look), a = atr(x), all = vaPoints(x, a, TIP);
+  return all.filter((q) => q.d[1] >= TIP.out && q.d[0] + q.d[1] >= TIP.sum && !x.slice(q.i + 1).some((y) => (q.hi ? y.c > q.c : y.c < q.c)))
+    .map((q) => ({ v: q.c, hi: q.hi, t: q.t, n: all.filter((r) => Math.abs(r.c - q.c) <= SNRB.tol * a).length }));
 }
 function snrLevels(H, P = SNRB) {
   const x = H.slice(-P.look), a = atr(x), p = pivots(x, P.piv), pts = p.hi.map((q) => ({ v: q.v, t: x[q.i].t, i: q.i, hi: true })).concat(p.lo.map((q) => ({ v: q.v, t: x[q.i].t, i: q.i, hi: false }))).sort((u, w) => u.v - w.v), out = [], va = vaPoints(x, a);
@@ -2402,7 +2414,7 @@ async function snrScan(sym, G, all, kind) {
   for (const f of ["entry", "sl"]) s[f] = Number(s[f].toFixed(d));
   Object.assign(s, tpPlan(sym, s.dir, s.entry, s.sl, kind === "Swing" ? SWING_TP : kind === "Intraday" ? INTRADAY_TP : TP_PLAN));
   Object.assign(s, rateSetup(G, s, "SNR", kind, kk.bt));
-  await addSignal(all, { kind, sym, ...s, status: "running", auto: true, ...(kind === "Swing" ? SWING_TRIAL : autoTag(kind)), time: Date.now(), src: srcNow(), closedAt: null });
+  await addSignal(all, { kind, sym, ...s, status: "running", auto: true, ...autoTag(kind), time: Date.now(), src: srcNow(), closedAt: null });
 }
 /* ---------- SNR rejection / bounce (gold), admin-only trial ---------- */
 // Admin, 3 Dec 2026: "price reject resistance -> cari sell, reject support -> cari buy", on every timeframe on its own.
@@ -2453,7 +2465,7 @@ function snrBounce(H, M, used, k) {
 // SNR Breakout + Rejection Swing: kept as Short / Medium Swing (admin, 25 Dec 2026: "setup swing yg lama jgn buang"), admin-only trial, and only
 // while the D1 structure is against the entry (a pullback). 15 years of MT5 gold with these stop limits: 149 trades -22R without the rule,
 // 62 trades TP1 40% +10R with it (about +5R after 5 pips a night swap; since 2025: 14 trades -3R). Found in the same data, so expect less.
-const SNR_SWING = true, SWING_TRIAL = { trial: true };
+const SNR_SWING = true; // customers too since 28 Dec 2026
 async function swingPullback(dir) {
   const D = (await patternBig())[1440];
   return !!D && D.length >= 60 && structNow(D).trend === -dir;
@@ -2489,7 +2501,7 @@ async function rejScan(sym, G, all, kind) {
   for (const f of ["entry", "sl"]) s[f] = Number(s[f].toFixed(d));
   Object.assign(s, tpPlan(sym, s.dir, s.entry, s.sl, kind === "Swing" ? SWING_TP : kind === "Intraday" ? INTRADAY_TP : TP_PLAN));
   Object.assign(s, rateSetup(G, s, "REJ", kind, kk.bt));
-  await addSignal(all, { kind, sym, ...s, status: "running", auto: true, ...(kind === "Swing" ? SWING_TRIAL : autoTag(kind)), time: Date.now(), src: srcNow(), closedAt: null });
+  await addSignal(all, { kind, sym, ...s, status: "running", auto: true, ...autoTag(kind), time: Date.now(), src: srcNow(), closedAt: null });
 }
 /* ---------- Strong Swing, continuation (gold W1 -> D1 -> H4), admin-only trial ---------- */
 // Admin, 25 Dec 2026: the "Strong Swing" (800-1,500 pips) of his four Swing types, entry type B. It replaced the Swing SNR setups.
@@ -2497,7 +2509,8 @@ async function rejScan(sym, G, all, kind) {
 //   then an H4 candle closes through the last H4 swing (CHoCH or BOS) with an FVG behind it -> market entry. SL beyond the H4 swing + 0.25 ATR.
 // MT5 gold 2013-2026, 3 pips spread: 31 trades, TP1 32%, +22.9R, about +16R after 5 pips a night swap; other H4 candle borders +16 to +20R.
 //   Only 2-3 trades a year, and this version was picked after seeing 9 of them, so expect less. Reversal against W1: 29 trades +1R, not used.
-const STRONG = { on: true, trial: true, tp: [800, 1150, 1500], min: 50, life: 504, win: 12, look: 200, buf: 0.25 };
+const STRONG = { on: true, trial: false, // trial: true = admin only; customers too since 28 Dec 2026
+  tp: [800, 1150, 1500], min: 50, life: 504, win: 12, look: 200, buf: 0.25 };
 function wAtr(c) {
   const o = [];
   let a = 0;
@@ -2856,7 +2869,8 @@ async function cqScan(sym, G, all, setup) {
 /* ---------- Zone map for the EA: the current S&D zones and SNR levels (gold), saved every scan ---------- */
 // S&D: STRONG zones only (admin, 2 Dec 2026): the Zone King rules (kingZones: small base, move away >= 3x ATR, BOS, never touched since)
 // on M15, H1 and H4, the 3 nearest on each side of price per timeframe.
-// SNR: levels with 2+ touches (snrLevels) on M15, H1, H4 and D1, the 3 nearest above and below price per timeframe.
+// SNR: tips of an A / V on closing prices (snrTips) on M15, H1, H4 and D1, the 3 nearest above and below price per timeframe:
+// [tf, price, tips at this price, tip, start and end of the A / V, 1 = A].
 // snd = the zones of the S&D signals (smZones: BOS, not closed through, fresh or on the first return), for the Telegram zone mapping (admin, 28 Dec 2026:
 // "kalau tkde setup send laa zone supply and demand, snr"). The Zone King list drops a zone on its first touch and was empty in 95 of 100 checks.
 // Kept in app_settings "map_<SYM>" as JSON; eaFeed sends it as Z| and L| lines, the EA (1.32+) draws them.
@@ -2878,9 +2892,8 @@ async function mapSave(sym, G) {
   }
   for (const tf of MAP.levelTf) {
     const c = G(tf); if (!c || c.length < 60) continue;
-    const lv = snrLevels(c).levels.filter((l) => (l.v > price ? l.A : l.V)); // support = V, resistance = A
-    const up = lv.filter((l) => l.v > price).sort((x, y) => x.v - y.v).slice(0, MAP.each), dn = lv.filter((l) => l.v < price).sort((x, y) => y.v - x.v).slice(0, MAP.each);
-    for (const l of up.concat(dn)) levels.push([tf, r(l.v), l.n, l.first || l.last]);
+    const lv = snrTips(c), up = lv.filter((l) => l.hi && l.v > price).sort((x, y) => x.v - y.v).slice(0, MAP.each), dn = lv.filter((l) => !l.hi && l.v < price).sort((x, y) => y.v - x.v).slice(0, MAP.each);
+    for (const l of up.concat(dn)) levels.push([tf, r(l.v), l.n, l.t[1], l.t[0], l.t[2], l.hi ? 1 : 0]);
   }
   await db.from("app_settings").upsert({ key: "map_" + sym, value: JSON.stringify({ t: Date.now(), price: r(price), zones, levels, snd }) });
 }
@@ -3461,7 +3474,7 @@ async function eaFeed(key, q) {
   }
   // the zone map (S&D zones and SNR levels) for the EA to draw: Z|tf|dir|bottom|top|start ms|touched, L|tf|price|touches|start ms
   // Admin only for now. Only the kind the admin last tapped (Scalping / Intraday / Swing, default Scalping), and only the 2 nearest
-  // zones and the 2 nearest SNR lines on each side of price, so the chart stays clean.
+  // zones and 1 SNR line on each side of price, so the chart stays clean.
   let extra = [];
   if (a.admin) {
     const cfg = await settings();
@@ -3469,9 +3482,9 @@ async function eaFeed(key, q) {
     try { mp = JSON.parse(cfg["map_XAUUSD"] || "null"); } catch { mp = null; }
     if (mp && Date.now() - mp.t < 30 * 60000) {
       const k = MAPK[cfg.map_view] || MAPK.Scalping, P = mp.price, near = (arr, side, val, n = MAP_NEAR) => arr.filter((x) => side(x)).sort((x, y) => Math.abs(val(x) - P) - Math.abs(val(y) - P)).slice(0, n);
-      const zs = mp.zones.filter((z) => k.z.includes(z[0])), ls = mp.levels.filter((l) => k.l.includes(l[0]));
+      const zs = mp.zones.filter((z) => k.z.includes(z[0]));
       const zones = [...near(zs, (z) => z[1] > 0, (z) => z[3]), ...near(zs, (z) => z[1] < 0, (z) => z[2])];
-      const levels = [...near(ls, (l) => l[1] > P, (l) => l[1], MAP_LINES), ...near(ls, (l) => l[1] < P, (l) => l[1], MAP_LINES)];
+      const levels = [...mapLine(mp, k, P, true), ...mapLine(mp, k, P, false)].map((l) => [l.tf, l.v, l.n, l.from]); // the same lines as the zone mapping
       extra = [...zones.map((z) => ["Z", ...z].join("|")), ...levels.map((l) => ["L", ...l].join("|"))];
     }
     extra.push(...patternLines(cfg)); // the chart patterns the bot sent, drawn in a chart window of their own (EA 1.43)
@@ -3599,6 +3612,7 @@ async function onCallback(q) {
   if (kind === "buy") return startPayment(chatId, x, a);
   if (kind === "pm") return pickPayment(chatId, a, x, y);
   if (kind === "pc") return cancelPayment(chatId, msgId, x);
+  if (kind === "nh" && (a.admin || a.tier)) return x === "home" ? nhHome(chatId, msgId) : x === "next" ? fcButton(chatId, a) : nhPage(chatId, msgId, x, Number(y));
   if (!a.admin) return;
   if (kind === "set" && x === "annsend") {
     const st = await getState(chatId);
@@ -3608,7 +3622,6 @@ async function onCallback(q) {
     return cmdAdmin(chatId, a, "/announce " + st.step.slice("set|annok|".length));
   }
   if (kind === "set") return setTap(chatId, a, msgId, x, y);
-  if (kind === "nh") return x === "home" ? nhHome(chatId, msgId) : x === "next" ? fcButton(chatId) : nhPage(chatId, msgId, x, Number(y));
   if (kind === "pa" || kind === "pr") return decidePayment(chatId, msgId, x, kind === "pa");
   const edit = (text, markup) => tg("editMessageText", { chat_id: chatId, message_id: msgId, text, parse_mode: "HTML", reply_markup: markup ?? { inline_keyboard: [] } });
   if (kind === "t") return edit(`Customer: <b>${esc(showRef(x))}</b>\nPlan: <b>${esc(y)}</b>\n\nHow long?`, dayButtons(x, y));
@@ -4049,11 +4062,19 @@ async function sendChart(chats, s) {
 }
 
 /* ---------- zone mapping: no setup yet -> the zones and SNR lines of that kind, for the admin and customers (28 Dec 2026) ---------- */
-// Same map the EA draws (app_settings map_XAUUSD, saved every scan). Per kind: Scalping M15 zones + M15 lines, Intraday M15/H1 zones + M15/H1 lines,
-// Swing H1/H4 zones + H4/D1 lines. Chart: M15 (Swing H1), last 70 candles plus room on the right.
-const MAPK = { Scalping: { z: [15, 60], l: [15], tf: "15min", m: 15 }, Intraday: { z: [15, 60], l: [15, 60], tf: "15min", m: 15 }, Swing: { z: [60, 240], l: [240, 1440], tf: "1h", m: 60 } };
+// Same map the EA draws (app_settings map_XAUUSD, saved every scan). Per kind: Scalping M15/H1 zones + M15 line, Intraday M15/H1 zones + H1 line,
+// Swing H1/H4 zones + H4 line (l: the next timeframe only when the first has no line on the chart). Chart: M15 (Swing H1), last 70 candles plus room on the right.
+const MAPK = { Scalping: { z: [15, 60], l: [15, 60], tf: "15min", m: 15 }, Intraday: { z: [15, 60], l: [60, 15], tf: "15min", m: 15 }, Swing: { z: [60, 240], l: [240, 1440], tf: "1h", m: 60 } };
 const MAP_NEAR = 2; // zones shown on each side of price (Telegram map and EA)
-const MAP_LINES = 1; // SNR lines on each side: the nearest support and resistance only (admin, 25 Dec 2026)
+// The one SNR line on a side of price (admin, 25 Dec 2026: one support, one resistance): the nearest tip on the kind's own timeframe, an A above price or
+// a V below it. A V that the live price has just fallen through is not shown as a resistance. view(v) = is it on the chart
+function mapLine(mp, k, price, up, view = () => true) {
+  for (const tf of k.l) {
+    const l = mp.levels.filter((l) => l[0] === tf && (up ? l[1] > price && l[6] !== 0 : l[1] < price && l[6] !== 1) && view(l[1])).sort((a, b) => Math.abs(a[1] - price) - Math.abs(b[1] - price))[0];
+    if (l) return [{ tf, v: l[1], n: l[2], t: l.length > 5 ? [l[4], l[3], l[5]] : null, from: l[3] }];
+  }
+  return [];
+}
 const MTF = (m) => (m >= 10080 ? "W1" : m >= 1440 ? "D1" : m >= 60 ? "H" + m / 60 : "M" + m);
 // The name of a zone inside its box, clear of the candles and of `avoid` (boxes [x1, y1, x2, y2]: the SNR and price lines and their names). false = no room
 function mapName(g, candles, x0, z, name, info, avoid) {
@@ -4078,12 +4099,28 @@ function mapChartSvg(candles, zones, levels, price, title, sub) {
   const cH = Math.max(...candles.map((c) => c.h)), cL = Math.min(...candles.map((c) => c.l)), room = (cH - cL) * 0.2, near = (v) => v <= cH + room && v >= cL - room;
   const g = mtChart(candles, { title, sub, color: "#f5c542", must: [price], want: [...levels.map((l) => l.v), ...zones.flatMap((z) => [z.lo, z.hi])].filter(near) });
   const { x, y, K, step } = g;
-  // lines closer than 16 px are the same area: one line, both timeframes in its name
-  const rows = [];
-  for (const l of [...levels].sort((a, b) => b.tf - a.tf)) { const r = rows.find((r) => (r.v > price) === (l.v > price) && Math.abs(y(r.v) - y(l.v)) < 16); if (r) { if (!r.tfs.includes(l.tf)) r.tfs.push(l.tf); r.n = Math.max(r.n, l.n); } else rows.push({ ...l, tfs: [l.tf] }); }
-  const label = (r) => `${r.tfs.map(MTF).join("+")} ${r.v > price ? "RESISTANCE" : "SUPPORT"} (${r.n}x)`;
-  const avoid = [price, ...rows.map((r) => r.v)].map((v) => [0, y(v) - 3, g.X2, y(v) + 3]).concat(rows.map((r) => { const base = y(r.v) + (r.v < price ? 17 : -7); return [g.X2 - 14 - label(r).length * 10.5, base - 15, g.X2, base + 5]; }));
-  const lines = () => { for (const r of rows) g.line(r.v, r.v > price ? K.red : K.blue, { width: r.tf >= 60 ? 2.4 : 1.6, dash: "16 8", name: label(r), under: r.v < price }); };
+  // a line starts at the tip of its A / V (drawn in yellow, on closing prices) and runs to the right; an older tip than the chart: the whole width
+  const end = (t, tf) => (t >= candles[0].t ? candles.findLastIndex((c) => c.t < t + tf * 60000) : -1), rows = levels.map((l) => {
+    const p = (l.t ?? []).map((t) => end(t, l.tf)), i = p[1] ?? -1, w = l.v > price ? -1 : 1;
+    if (i < 0) return { ...l, x0: 12 };
+    const leg = (a, b, near) => { let m = i; for (let j = Math.max(0, a); j <= b; j++) { const v = (candles[j].c - candles[m].c) * w; if (v > 0 || (near && v === 0)) m = j; } return m; }; // furthest close on that side of the tip
+    return { ...l, x0: x(i), at: [leg(p[0], i - 1, true), i, leg(i + 1, p[2])] };
+  });
+  // an A next to a V: they share the leg between them (one line, tip to tip)
+  const [e, z] = rows.filter((r) => r.at).sort((a, b) => a.at[1] - b.at[1]);
+  if (z && e.at[2] >= z.at[0]) { e.at[2] = z.at[1]; z.at[0] = z.at[1]; }
+  for (const r of rows) r.pts = (r.at ?? []).filter((j, n, q) => q.indexOf(j) === n).map((j) => { const t = rows.find((o) => o.at?.[1] === j); return [x(j), y(t ? t.v : candles[j].c)]; });
+  const label = (r) => `${MTF(r.tf)} ${r.v > price ? "RESISTANCE" : "SUPPORT"}${r.n > 1 ? ` (${r.n}x)` : ""}`;
+  // the name on the outer side of its line, or on the inner side when the edge of a zone, the price or the other line runs through it
+  const lb = (r, under) => { const base = y(r.v) + (under ? 17 : -7); return [g.X2 - 14 - label(r).length * 10.5, base - 15, g.X2, base + 5]; };
+  const hor = [price, ...zones.flatMap((z) => [z.lo, z.hi]), ...rows.map((r) => r.v)].map((v) => y(v)), free = (b) => !hor.some((h) => h > b[1] - 1 && h < b[3] + 1);
+  for (const r of rows) { const out = r.v < price; r.under = !free(lb(r, out)) && free(lb(r, !out)) ? !out : out; }
+  const avoid = [[0, y(price) - 3, g.X2, y(price) + 3], ...rows.map((r) => [r.x0, y(r.v) - 3, g.X2, y(r.v) + 3]), ...rows.map((r) => lb(r, r.under)),
+    ...rows.flatMap((r) => r.pts.slice(1).flatMap(([x2, y2], i) => { const [x1, y1] = r.pts[i]; return Array.from({ length: 13 }, (_, n) => { const u = x1 + ((x2 - x1) * n) / 12, v = y1 + ((y2 - y1) * n) / 12; return [u - 7, v - 7, u + 7, v + 7]; }); }))];
+  const lines = () => { for (const r of rows) {
+    g.line(r.v, r.v > price ? K.red : K.blue, { width: 2.6, from: r.x0, name: label(r), under: r.under });
+    if (r.pts.length > 1) g.front.push(`<path d="M${r.pts.map((q) => q.join(" ")).join(" L")}" fill="none" stroke="#f5c542" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>`);
+  } };
   for (const z of zones) {
     const i = z.t < candles[0].t ? 0 : Math.max(0, candles.findIndex((c) => c.t >= z.t)), col = z.dir > 0 ? K.up : K.dn;
     const x0 = x(i) - step / 2, name = `${MTF(z.tf)} ${z.dir > 0 ? "DEMAND" : "SUPPLY"} ZONE`, info = `${z.lo.toFixed(2)} - ${z.hi.toFixed(2)}`;
@@ -4093,14 +4130,13 @@ function mapChartSvg(candles, zones, levels, price, title, sub) {
   g.line(price, "#c9ced8", { width: 1 });
   return g.svg();
 }
-// One of each (admin, 28 Dec 2026: "pastikan 1 snr 1 snd, cari yg paling kuat dan solid"): the strongest supply, demand, resistance and support that the
-// chart can show; the nearest one when two are equally strong. view(v) = is this price on the chart
+// One of each (admin, 28 Dec 2026: "pastikan 1 snr 1 snd, cari yg paling kuat dan solid"): the strongest supply and demand that the chart can show (the
+// nearest one when two are equally strong), and the resistance and support of mapLine. view(v) = is this price on the chart
 function mapPick(mp, k, price, view) {
   const zs = (mp.snd ?? []).filter((z) => k.z.includes(z[0]) && (z[1] > 0 ? price >= z[2] : price <= z[3]) && view(z[1] > 0 ? z[3] : z[2])).map(([tf, dir, lo, hi, t, , s]) => ({ tf, dir, lo, hi, t, s, d: Math.max(0, dir > 0 ? price - hi : lo - price) }));
-  const ls = mp.levels.filter((l) => k.l.includes(l[0]) && view(l[1])).map(([tf, v, n, t]) => ({ tf, v, n, t, s: n + (tf >= 1440 ? 3 : tf >= 240 ? 2 : tf >= 60 ? 1 : 0), d: Math.abs(v - price) }));
   const top = (list) => list.sort((a, b) => b.s - a.s || a.d - b.d).slice(0, 1), sz = top(zs.filter((z) => z.dir < 0)), dz = top(zs.filter((z) => z.dir > 0));
   if (sz.length && dz.length && sz[0].lo <= dz[0].hi) (sz[0].s >= dz[0].s ? dz : sz).pop(); // never two zones on the same prices
-  return { dz, sz, up: top(ls.filter((l) => l.v > price)), dn: top(ls.filter((l) => l.v < price)) };
+  return { dz, sz, up: mapLine(mp, k, price, true, view), dn: mapLine(mp, k, price, false, view) };
 }
 async function sendMap(chatId, a, kind) {
   const k = MAPK[kind], NL = String.fromCharCode(10), my = a.admin, name = kind.toLowerCase();
@@ -4130,7 +4166,7 @@ async function sendMap(chatId, a, kind) {
   await send(chatId, text, kb(a));
   if (my) await db.from("app_settings").upsert({ key: "map_view", value: kind }); // the admin's EA now shows this kind's map
   if (c.length < 20) return;
-  const svg = mapChartSvg(c, [...dz, ...sz], [...up, ...dn], price, `${kind.toUpperCase()} ZONE MAPPING XAUUSD`, `${MTF(k.m)} · zones ${k.z.map(MTF).join("/")} · SNR ${k.l.map(MTF).join("/")} · waiting for a setup`);
+  const svg = mapChartSvg(c, [...dz, ...sz], [...up, ...dn], price, `${kind.toUpperCase()} ZONE MAPPING XAUUSD`, `${MTF(k.m)} · zones ${k.z.map(MTF).join("/")} · SNR ${[...new Set([...up, ...dn].map((l) => MTF(l.tf)))].join("/") || "none nearby"} · waiting for a setup`);
   const fontBuffers = await resvgFonts();
   const png = new Resvg(svg, { font: { fontBuffers, defaultFontFamily: "DejaVu Sans", loadSystemFonts: false }, fitTo: { mode: "width", value: 1280 } }).render().asPng();
   const fd = new FormData();
@@ -4513,7 +4549,7 @@ async function patternScan(G, all = []) {
   for (const k of Object.keys(seen)) if (now - seen[k] > 30 * 86400000) delete seen[k];
   await db.from("app_settings").upsert({ key: "pattern_seen", value: JSON.stringify(seen) }); // before sending, so a slow send is never repeated
   await patternSave(out, now).catch((e) => console.error("pattern for the EA failed", e));
-  const chats = await adminIds();
+  const chats = await audience("Intraday"); // the same picture for customers since 28 Dec 2026
   for (const [c, q, tf] of out) {
     const sig = await patternSignal(all, c, q, tf, G).catch((e) => { console.error("pattern signal failed", e); return null; });
     await sendPattern(chats, c, q, tf, G, !!sig).catch((e) => console.error("pattern picture failed", e));
@@ -4549,7 +4585,7 @@ async function onDbEvent(ev) {
     const chats = await audience(s.kind, !!s.trial);
     if (ev.op === "INSERT" && s.status === "running") {
       const sig = { id: ev.record.id, ...s };
-      const title = s.kind === "SOP" ? `📢 PR SOP ${s.wait ? "· WAIT (EA waits)" : "· ENTRY NOW"}` : s.test ? "🧪 EA TEST (not a real setup)" : s.setup === "SNR" && s.trial ? `📢 SNR BREAKOUT ${(swingType(s)?.[0] ?? s.kind).toUpperCase()} (admin only)` : s.setup === "REJ" && s.trial ? `📢 SNR REJECTION ${(swingType(s)?.[0] ?? s.kind).toUpperCase()} (admin only)` : s.news === "ai" ? "📰 AI NEWS SIGNAL (admin only)" : s.news === "after" ? "📰 NEWS BREAKOUT (admin only)" : s.nine && s.trial ? "📢 9:59 AM SETUP (admin only)" : s.setup === "BRK8" ? "📢 8 AM BREAK + RETEST (admin only)" : s.setup === "KING" ? "📢 ZONE KING (admin only)" : s.setup === "MOM" && s.trial ? `📢 ${isFx(s.sym) ? s.sym : s.sym.slice(0, 3)} MOMENTUM ${s.kind.toUpperCase()} (admin only)` : s.setup === "STR" && s.trial ? "📢 STRONG SWING (admin only)" : s.setup === "QM" && s.trial ? "📢 QM REVERSAL (admin only)" : s.setup === "CONT" && s.trial ? "📢 CONTINUATION (admin only)" : s.setup === "PAT" && s.trial ? `📢 CHART PATTERN ${s.kind.toUpperCase()} (admin only)` : s.trial ? `📢 ${s.kind.toUpperCase()} (admin only)` : s.nine ? "🕘 9:59 AM SETUP" : s.news === "pre" ? "📰 NEWS SIGNAL" : s.news === "recovery" ? "🔁 RECOVERY SETUP (after news spike)" : kindOf(s.kind).fresh + (setupOf(s) ? " · " + setupOf(s).replace("&amp;", "&") : "") + (BETA.length && s.beta ? " 🧪 BETA" : "");
+      const title = s.kind === "SOP" ? `📢 PR SOP ${s.wait ? "· WAIT (EA waits)" : "· ENTRY NOW"}` : s.test ? "🧪 EA TEST (not a real setup)" : s.setup === "SNR" && s.trial ? `📢 SNR BREAKOUT ${(swingType(s)?.[0] ?? s.kind).toUpperCase()} (admin only)` : s.setup === "REJ" && s.trial ? `📢 SNR REJECTION ${(swingType(s)?.[0] ?? s.kind).toUpperCase()} (admin only)` : s.news === "ai" ? "📰 AI NEWS SIGNAL" + (s.trial ? " (admin only)" : "") : s.news === "after" ? "📰 NEWS BREAKOUT" + (s.trial ? " (admin only)" : "") : s.nine && s.trial ? "📢 9:59 AM SETUP (admin only)" : s.setup === "BRK8" ? "📢 8 AM BREAK + RETEST (admin only)" : s.setup === "KING" ? "📢 ZONE KING (admin only)" : s.setup === "MOM" && s.trial ? `📢 ${isFx(s.sym) ? s.sym : s.sym.slice(0, 3)} MOMENTUM ${s.kind.toUpperCase()} (admin only)` : s.setup === "STR" && s.trial ? "📢 STRONG SWING (admin only)" : s.setup === "QM" && s.trial ? "📢 QM REVERSAL (admin only)" : s.setup === "CONT" && s.trial ? "📢 CONTINUATION (admin only)" : s.setup === "PAT" && s.trial ? `📢 CHART PATTERN ${s.kind.toUpperCase()} (admin only)` : s.trial ? `📢 ${s.kind.toUpperCase()} (admin only)` : s.nine ? "🕘 9:59 AM SETUP" : s.news === "pre" ? "📰 NEWS SIGNAL" : s.news === "recovery" ? "🔁 RECOVERY SETUP (after news spike)" : kindOf(s.kind).fresh + (setupOf(s) ? " · " + setupOf(s).replace("&amp;", "&") : "") + (BETA.length && s.beta ? " 🧪 BETA" : "");
       for (const c of chats) { await sendLive(c, sig, title); await new Promise((r) => setTimeout(r, 60)); }
       await sendChart(chats, sig).catch((e) => console.error("signal chart failed", e));
       return;
@@ -4669,6 +4705,7 @@ EURUSD, GBPUSD AND USDJPY (Swing only)
 THE SERVICE
 - Signals: Scalping, Intraday, and Priority Swing. Buttons: ⚡ Scalping, 📈 Intraday, ⭐ Swing show what is running; 🧭 Direction today's trend; 🖼 Chart Scanner reads a chart screenshot; 📊 History results; 📰 News important USD news; 👤 My plan plan and renewal; 🤖 MT5 EA the auto-copy EA.
 - __STATUS__
+- Also sent by itself: chart pattern pictures (M3 to W1; FORMING and CONFIRMED are information, the signal is a separate message and only on M15 and up), news messages for 🔴 USD news (AI forecast about a day before, plan 1 hour before, signal 2 minutes before, result afterwards, sometimes a breakout signal after the news). With no running setup, the ⚡ 📈 ⭐ buttons show a ZONE MAPPING: the strongest supply and demand zone, resistance on the tip of an A and support on the tip of a V of the closing prices. It is not an entry signal. The AI forecast is new and has very few results yet.
 - Signal messages: Entry, entry zone, TP1, TP2, TP3 and SL. At TP1: close half, secure the profit and set breakeven. The bot then says which: HOLD (SL to entry, momentum is still good, aim for TP2/TP3) or PROTECT (SL to entry +10 pips, momentum is weak), so the rest should close around break-even at worst; after TP2 it goes to TP1. The pips in History are counted with 1/3 closed at each TP, so a member who closes half at TP1 can get a slightly different result. "Running pips" is the profit now, "Floating pips" a loss now.
 - Labels on some signals: AI Confidence = how often similar setups reached TP1 in past data, not a promise. Quality Setup A+ (best) to D comes from the same past data. Expected Move = how far similar trades usually went before the SL. Zone strength STRONGEST / STRONG / WEAK is about the zone only.
 - Plans: Basic, Pro and Ultimate have the SAME access; only the number of days and the price differ, see PRICES. Days left are kept when a member renews or changes plan. Renew: 👤 My plan > Renew > choose a plan > choose the payment method; the bot sends that QR and account number; pay the exact amount, send the receipt here, the admin approves. Never give a bank account number yourself.
