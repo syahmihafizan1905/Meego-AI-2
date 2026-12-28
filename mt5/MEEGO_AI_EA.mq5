@@ -4,9 +4,10 @@
 //|  Get your key by sending /ea to the bot.                          |
 //+------------------------------------------------------------------+
 #property copyright "MEEGO AI"
-#property version   "1.45"
+#property version   "1.46"
 #property description "Copies MEEGO AI gold signals into MT5: draws the zone, enters while price is in it, TP1/TP2/TP3,"
 #property description "instant entries only (no limit orders). After TP1 the SL follows the bot: HOLD = entry, PROTECT = +10 pips, TP2 = TP1."
+#property description "Forex and crypto signals: off until switched on in the Inputs (InpForex, InpCrypto)."
 #property description "Tools > Options > Expert Advisors > Allow WebRequest for the MEEGO URL first."
 
 #include <Trade\Trade.mqh>
@@ -46,9 +47,16 @@ input int    InpPollSec       = 30;        // Check for signals every N seconds
 input bool   InpSendData      = true;      // Admin only: send this broker's gold prices to the bot
 input long   InpMagic         = 771905;    // Magic number
 input int    InpSlippage      = 50;        // Max slippage (points)
+input bool   InpForex         = false;     // Copy forex signals too (EURUSD, GBPUSD, USDJPY)
+input bool   InpCrypto        = false;     // Copy crypto signals too (BTCUSD, ETHUSD)
+input double InpOtherLot      = 0.01;      // Forex / crypto: lot of every layer (0 = use the risk % above). Below the broker's minimum = the minimum
+input double InpOtherMaxRisk  = 5;         // Forex / crypto: a full SL may lose at most this % of the balance: fewer layers, or the signal is skipped
+input int    InpOtherMax      = 3;         // Forex / crypto: max signals open at the same time (not counted with gold)
+input string InpOtherNames    = "";        // Forex / crypto: only if your broker uses other names, for example BTCUSD=BITCOIN,ETHUSD=ETHEREUM
 input string InpUrl           = "https://euoqlrwlzxzszgzqhakv.supabase.co/functions/v1/telegram"; // MEEGO feed URL
 
 CTrade trade;
+CTrade otrade;               // forex and crypto orders
 bool   g_hedging = true;
 string g_status  = "starting...";
 string g_sym     = "";   // the gold symbol actually traded
@@ -66,6 +74,12 @@ struct Sig
    long   bt, lvFrom;      // SNR: breakout time and first touch of the level. S&D: lvFrom = the first candle of the zone's base (ms UTC, 0 = unknown)
   };
 Sig      g_sigs[];
+Sig      g_oth[];                                    // forex and crypto signals (1.46)
+const string O_BASE[5] = {"EURUSD", "GBPUSD", "USDJPY", "BTCUSD", "ETHUSD"};
+string   g_osym[5];                                  // the broker's names
+ulong    g_olook[5];                                 // when the name was looked for
+struct   Note { string id8, why; ulong said; };      // why a signal is not in trade
+Note     g_note[];
 struct MapZ { int tf, dir; double lo, hi; long t; };
 struct MapL { int tf, n; double v; long t; };
 MapZ     g_mz[];
@@ -148,6 +162,8 @@ int OnInit()
    trade.SetExpertMagicNumber(InpMagic);
    trade.SetDeviationInPoints(InpSlippage);
    trade.SetTypeFillingBySymbol(g_sym);
+   otrade.SetExpertMagicNumber(InpMagic);
+   for(int i = 0; i < 5; i++) { g_osym[i] = ""; g_olook[i] = 0; }
    ObjectsDeleteAll(0, "MEEGO_ZT_");   // zone lines of older versions
    ObjectsDeleteAll(0, "MEEGO_ZB_");
    g_startAt = GetTickCount64();
@@ -238,7 +254,7 @@ int OpenSignalCount()
    for(int i = PositionsTotal() - 1; i >= 0; i--)
      {
       ulong t = PositionGetTicket(i);
-      if(t == 0 || PositionGetInteger(POSITION_MAGIC) != InpMagic) continue;
+      if(t == 0 || PositionGetInteger(POSITION_MAGIC) != InpMagic || IsOther(PositionGetString(POSITION_SYMBOL))) continue;
       string id = IdOf(PositionGetString(POSITION_COMMENT));
       if(id == "" || StringFind(seen, id) >= 0) continue;
       seen += id + ",";
@@ -539,7 +555,7 @@ void ManageBE()
    for(int i = PositionsTotal() - 1; i >= 0; i--)
      {
       ulong t = PositionGetTicket(i);
-      if(t == 0 || PositionGetInteger(POSITION_MAGIC) != InpMagic) continue;
+      if(t == 0 || PositionGetInteger(POSITION_MAGIC) != InpMagic || IsOther(PositionGetString(POSITION_SYMBOL))) continue;
       string id = IdOf(PositionGetString(POSITION_COMMENT));
       if(id == "" || StringFind(seen, id) >= 0) continue;
       seen += id + ",";
@@ -1683,6 +1699,343 @@ bool TradeOk(Sig &s)
    if(!GlobalVariableCheck("MEEGO_T_" + s.id8) || (double)TimeLocal() >= GlobalVariableGet("MEEGO_T_" + s.id8)) return(true);
    return(GlobalVariableCheck("MEEGO_F_" + s.id8) && AccountInfoDouble(ACCOUNT_MARGIN_FREE) > 1.2 * GlobalVariableGet("MEEGO_F_" + s.id8));
   }
+//+------------------------------------------------------------------+
+// 1.46: forex (EURUSD, GBPUSD, USDJPY) and crypto (BTCUSD, ETHUSD) signals. Both are OFF until switched on in the Inputs.
+// Kept apart from gold: own list (g_oth), own lots and limits, own order object. Nothing about the gold trades changes.
+// As tested for the bot: a third of the lot at TP1 / TP2 / TP3, SL to the entry after TP1, to TP1 after TP2.
+// No "close half at +100 pips" here: a pip is something else on every pair.
+#define O_AGE    1800     // seconds: an older signal is not copied
+#define O_FAR    0.5      // price further from the signal's entry than this part of the risk: wait
+#define O_SPREAD 0.2      // spread wider than this part of the risk (just after the daily close): wait
+int  OtherBase(string sym) { for(int i = 0; i < 5; i++) if(sym == O_BASE[i]) return(i); return(-1); }
+bool OtherOn(int i)        { return(i < 3 ? InpForex : InpCrypto); }
+double OtherPip(int i)     { return(i == 2 ? 0.01 : i < 2 ? 0.0001 : 1.0); }
+int  OtherDigits(int i)    { return(i == 2 ? 3 : i < 2 ? 5 : 2); }
+bool LetterOrDigit(ushort c) { return((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')); }
+// Is this one of the broker's forex / coin symbols the EA trades? (gold's own code leaves those positions alone)
+bool IsOther(string sym)
+  {
+   string names = "," + InpOtherNames + ",";
+   StringReplace(names, " ", "");
+   if(StringFind(names, "=" + sym + ",") >= 0) return(true);
+   for(int i = 0; i < 5; i++) if(StringFind(sym, O_BASE[i]) >= 0) return(true);
+   return(false);
+  }
+// The broker's name: from the Inputs, else EURUSD with the same ending as the gold symbol (.m), else plain, else another ending or a sign in front (#BTCUSD)
+string OtherSym(int i)
+  {
+   if(StringLen(g_osym[i]) > 0) return(g_osym[i]);
+   if(g_olook[i] > 0 && GetTickCount64() - g_olook[i] < 300000) return("");   // not found: look again in 5 minutes
+   g_olook[i] = GetTickCount64();
+   string own[], kv[], names = InpOtherNames, best = "", suf = "";
+   if(StringFind(g_sym, "XAUUSD") == 0 && StringLen(g_sym) > 6) suf = StringSubstr(g_sym, 6);
+   StringReplace(names, " ", "");
+   int n = StringSplit(names, ',', own), top = 0;
+   for(int k = 0; k < n; k++)
+      if(StringSplit(own[k], '=', kv) == 2 && kv[0] == O_BASE[i] && SymbolSelect(kv[1], true)) { g_osym[i] = kv[1]; return(kv[1]); }
+   for(int k = 0; k < SymbolsTotal(false); k++)
+     {
+      string s = SymbolName(k, false);
+      int    at = StringFind(s, O_BASE[i]), r = 0, len = StringLen(s) - at - 6;
+      if(at < 0 || at > 1) continue;
+      if(at == 1 && LetterOrDigit(StringGetCharacter(s, 0))) continue;
+      if(SymbolInfoInteger(s, SYMBOL_TRADE_MODE) != SYMBOL_TRADE_MODE_FULL) continue;
+      if(len == 0) r = StringLen(suf) == 0 ? 3 : 2;
+      else
+        {
+         ushort c = StringGetCharacter(s, at + 6);
+         if(StringLen(suf) > 0 && StringSubstr(s, at + 6) == suf) r = 3;
+         else if(!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) r = 1;  // BTCUSDT and EURUSD247 are other products
+        }
+      if(r > top || (r == top && r > 0 && StringLen(s) < StringLen(best))) { top = r; best = s; }
+     }
+   if(top == 0 || !SymbolSelect(best, true))
+     {
+      Print("MEEGO AI EA: no ", O_BASE[i], " symbol found at this broker. Type its name in the Inputs, for example ", O_BASE[i], "=", O_BASE[i], ".x");
+      return("");
+     }
+   g_osym[i] = best;
+   Print("MEEGO AI EA: ", O_BASE[i], " is ", best, " here");
+   return(best);
+  }
+// The live price; false when there is none for 2 minutes (closed)
+bool OtherTick(string sy, MqlTick &k)
+  {
+   if(!SymbolInfoTick(sy, k) || k.bid <= 0 || k.ask <= 0) return(false);
+   return((long)TimeTradeServer() - (long)k.time <= 120);
+  }
+// What 1 lot loses at the SL, in the account's money (0 = unknown)
+double OtherLoss(string sy, int dir, double open, double sl)
+  {
+   double p = 0;
+   if(!OrderCalcProfit(dir > 0 ? ORDER_TYPE_BUY : ORDER_TYPE_SELL, sy, 1.0, open, sl, p)) return(0);
+   return(p < 0 ? -p : 0);
+  }
+// How many layers fit (3, 2, 1) so that the full SL loses at most maxPct % of the money. 0 = even one layer is too much
+int OtherLayers(int want, double lot, double loss1, double money, double maxPct)
+  {
+   if(loss1 <= 0 || money <= 0) return(0);
+   for(int n = want; n >= 1; n--) if(n * lot * loss1 <= money * maxPct / 100.0 + 0.000001) return(n);
+   return(0);
+  }
+double StepLot(double v, double step) { return(step > 0 ? NormalizeDouble(MathFloor(v / step + 0.000001) * step, 4) : v); }
+// Where the SL belongs, as a price distance in profit from the open (-1 = leave it). hit = TPs reached
+double OtherLock(int hit, double gain, double t1, double t2)
+  {
+   if(t1 <= 0) return(-1);
+   if(hit >= 2 || (t2 > 0 && gain >= t2)) return(t1);
+   if(hit >= 1 || gain >= t1) return(0);
+   return(-1);
+  }
+// The reason a signal is not in trade, one per signal: on the chart, and in the log when it changes (at most once a minute)
+int NoteIndex(string id8) { for(int n = 0; n < ArraySize(g_note); n++) if(g_note[n].id8 == id8) return(n); return(-1); }
+void OtherNote(int i, string id8, string why)
+  {
+   int  n = NoteIndex(id8);
+   bool same = (n >= 0 && g_note[n].why == why);
+   if(n < 0)
+     {
+      n = ArraySize(g_note);
+      ArrayResize(g_note, n + 1);
+      g_note[n].id8 = id8;
+      g_note[n].said = 0;
+     }
+   g_note[n].why = why;
+   if(same || (g_note[n].said > 0 && GetTickCount64() - g_note[n].said < 60000)) return;
+   g_note[n].said = GetTickCount64();
+   Print("MEEGO AI EA: ", O_BASE[i], " ", id8, " ", why);
+  }
+// How many forex / crypto signals have open positions
+int OtherOpen()
+  {
+   string seen = "";
+   int c = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong t = PositionGetTicket(i);
+      if(t == 0 || PositionGetInteger(POSITION_MAGIC) != InpMagic || !IsOther(PositionGetString(POSITION_SYMBOL))) continue;
+      string id = IdOf(PositionGetString(POSITION_COMMENT));
+      if(StringLen(id) == 0 || StringFind(seen, id) >= 0) continue;
+      seen += id + ",";
+      c++;
+     }
+   return(c);
+  }
+// 1 = opened, 0 = not now (try again), -1 = never
+int OpenOther(Sig &s, int i)
+  {
+   string  sy = OtherSym(i);
+   MqlTick k;
+   if(StringLen(sy) == 0) { OtherNote(i, s.id8, "this broker has no such symbol"); return(0); }
+   if(!OtherTick(sy, k))  { OtherNote(i, s.id8, "no live price, waiting"); return(0); }
+   int    dg = (int)SymbolInfoInteger(sy, SYMBOL_DIGITS);
+   double pt = SymbolInfoDouble(sy, SYMBOL_POINT), mkt = s.dir > 0 ? k.ask : k.bid, mid = (k.ask + k.bid) / 2, risk = MathAbs(s.entry - s.sl), delta = mkt - s.entry;
+   if(risk <= 0 || pt <= 0) return(-1);
+   if(MathAbs(mid - s.entry) > O_FAR * risk)   { OtherNote(i, s.id8, "price is too far from the entry, waiting"); return(0); }
+   if(k.ask - k.bid > O_SPREAD * risk)         { OtherNote(i, s.id8, "the spread is too wide, waiting"); return(0); }
+   // the same distances as the signal, from this broker's price
+   double sl = NormalizeDouble(s.sl + delta, dg), loss1 = OtherLoss(sy, s.dir, mkt, sl);
+   double minL = SymbolInfoDouble(sy, SYMBOL_VOLUME_MIN), step = SymbolInfoDouble(sy, SYMBOL_VOLUME_STEP), money = MathMin(AccountInfoDouble(ACCOUNT_BALANCE), AccountInfoDouble(ACCOUNT_EQUITY));
+   if(loss1 <= 0 || minL <= 0)                 { OtherNote(i, s.id8, "the lot value is not known yet, waiting"); return(0); }
+   int    want = g_hedging ? (int)MathMax(1, MathMin(3, InpLayers)) : 1;
+   double lot = 0, pct = MathMax(0.1, MathMin(100, InpOtherMaxRisk));
+   if(InpOtherLot > 0) lot = MathMax(minL, StepLot(MathMin(InpOtherLot, InpMaxLot / want), step));
+   else
+     {
+      double total = MathMin(money * InpRiskPct / 100.0 / loss1, InpMaxLot);
+      want = (int)MathMax(1, MathMin(want, MathFloor(total / minL + 0.000001)));
+      lot = MathMax(minL, StepLot(total / want, step));
+     }
+   int    n = OtherLayers(want, lot, loss1, money, pct);
+   string cur = " " + AccountInfoString(ACCOUNT_CURRENCY);
+   if(n == 0)
+     {
+      OtherNote(i, s.id8, "skipped: " + DoubleToString(lot, 2) + " lot loses " + DoubleToString(lot * loss1, 2) + cur + " at the SL, more than " + DoubleToString(pct, 0) + "% of " + DoubleToString(money, 2) + cur);
+      return(-1);
+     }
+   otrade.SetTypeFillingBySymbol(sy);
+   otrade.SetDeviationInPoints((ulong)MathMax(InpSlippage, MathRound(0.1 * risk / pt)));
+   bool three = (s.tp2 > 0 && s.tp3 > 0);
+   int  ok = 0;
+   uint rc = 0;
+   for(int j = 0; j < n; j++)
+     {
+      int    q = n == 1 ? 1 : j;                                 // one layer: TP2, like gold
+      double tp = NormalizeDouble((!three || q == 0 ? s.tp1 : q == 1 ? s.tp2 : s.tp3) + delta, dg);
+      string c = Tag(s.id8, j + 1);
+      bool   r = s.dir > 0 ? otrade.Buy(lot, sy, 0, sl, tp, c) : otrade.Sell(lot, sy, 0, sl, tp, c);
+      rc = otrade.ResultRetcode();
+      if(r && (rc == TRADE_RETCODE_DONE || rc == TRADE_RETCODE_DONE_PARTIAL || rc == TRADE_RETCODE_PLACED))
+        {
+         ok++;
+         if(j == 0 && n > 1) GlobalVariableSet(GvLay(s.id8, "K"), (double)otrade.ResultOrder());   // the position that closes at TP1
+        }
+      else
+        {
+         Print("MEEGO AI EA: ", sy, " order failed for ", s.id8, " part ", j + 1, ": ", rc, " ", otrade.ResultRetcodeDescription());
+         if(rc == TRADE_RETCODE_NO_MONEY || rc == TRADE_RETCODE_MARKET_CLOSED) break;
+        }
+     }
+   if(ok == 0)
+     {
+      GlobalVariableSet("MEEGO_T_" + s.id8, (double)TimeLocal() + (rc == TRADE_RETCODE_NO_MONEY ? 300 : 60));
+      OtherNote(i, s.id8, rc == TRADE_RETCODE_NO_MONEY ? "not enough margin, trying again" : "the broker refused the order, trying again");
+      return(0);
+     }
+   GlobalVariableSet(GvLay(s.id8, "T1"), MathAbs(s.tp1 - s.entry));
+   GlobalVariableSet(GvLay(s.id8, "T2"), three ? MathAbs(s.tp2 - s.entry) : 0);
+   if(s.lifeH > 0) GlobalVariableSet(GvEnd(s.id8), (double)TimeTradeServer() + s.lifeH * 3600.0 - ((double)TimeGMT() - s.time / 1000.0));
+   Print("MEEGO AI EA: opened ", (s.dir > 0 ? "BUY " : "SELL "), sy, " ", s.kind, " ", s.id8, ": ", ok, " x ", DoubleToString(lot, 2), " lot, the full SL is ", DoubleToString(ok * lot * loss1, 2), cur, " (", DoubleToString(ok * lot * loss1 / money * 100.0, 1), "% of the balance)");
+   return(1);
+  }
+// TP1's own position was closed by its TP (price can touch it between two looks)
+bool OtherTp1Done(string id8)
+  {
+   if(GlobalVariableCheck(GvLay(id8, "H"))) return(true);
+   if(!GlobalVariableCheck(GvLay(id8, "K"))) return(false);
+   ulong t = (ulong)GlobalVariableGet(GvLay(id8, "K"));
+   if(PositionSelectByTicket(t) || !HistorySelectByPosition((long)t)) return(false);
+   for(int i = HistoryDealsTotal() - 1; i >= 0; i--)
+     {
+      ulong d = HistoryDealGetTicket(i);
+      if(d == 0 || HistoryDealGetInteger(d, DEAL_ENTRY) != DEAL_ENTRY_OUT) continue;
+      GlobalVariableDel(GvLay(id8, "K"));                       // looked up once
+      if(HistoryDealGetInteger(d, DEAL_REASON) != DEAL_REASON_TP) return(false);   // closed by hand: not a TP
+      GlobalVariableSet(GvLay(id8, "H"), 1);
+      return(true);
+     }
+   return(false);
+  }
+// Open forex / crypto trades, every second, also while gold is closed: the time limit, the bot's early close, and the SL after TP1 and TP2 (never back)
+void ManageOther()
+  {
+   string ids[], syms[], seen = "";
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong t = PositionGetTicket(i);
+      if(t == 0 || PositionGetInteger(POSITION_MAGIC) != InpMagic) continue;
+      string sy = PositionGetString(POSITION_SYMBOL), id = IdOf(PositionGetString(POSITION_COMMENT));
+      if(!IsOther(sy) || StringLen(id) == 0 || StringFind(seen, id) >= 0) continue;
+      seen += id + ",";
+      int n = ArraySize(ids);
+      ArrayResize(ids, n + 1);
+      ArrayResize(syms, n + 1);
+      ids[n] = id;
+      syms[n] = sy;
+     }
+   if(ArraySize(ids) == 0 || !TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) || !MQLInfoInteger(MQL_TRADE_ALLOWED)) return;
+   for(int x = 0; x < ArraySize(ids); x++)
+     {
+      string  id = ids[x], sy = syms[x], hold = "MEEGO_W_" + id;
+      MqlTick k;
+      if(!OtherTick(sy, k)) continue;                           // closed now
+      if(GlobalVariableCheck(hold) && (double)TimeLocal() < GlobalVariableGet(hold)) continue;   // the broker just refused a change
+      int si = -1;
+      for(int i = 0; i < ArraySize(g_oth); i++) if(g_oth[i].id8 == id) si = i;
+      bool late = (GlobalVariableCheck(GvEnd(id)) && (double)TimeTradeServer() >= GlobalVariableGet(GvEnd(id)));
+      bool ended = (si >= 0 && (g_oth[si].status == "closed" || g_oth[si].status == "cancelled"));
+      int    dg = (int)SymbolInfoInteger(sy, SYMBOL_DIGITS), hit = si >= 0 ? g_oth[si].tpHit : 0;
+      double pt = SymbolInfoDouble(sy, SYMBOL_POINT), gap = (double)(SymbolInfoInteger(sy, SYMBOL_TRADE_STOPS_LEVEL) + 5) * pt + (k.ask - k.bid);
+      double t1 = GlobalVariableCheck(GvLay(id, "T1")) ? GlobalVariableGet(GvLay(id, "T1")) : 0, t2 = GlobalVariableCheck(GvLay(id, "T2")) ? GlobalVariableGet(GvLay(id, "T2")) : 0;
+      if(hit < 1 && OtherTp1Done(id)) hit = 1;
+      otrade.SetTypeFillingBySymbol(sy);
+      ulong tk[];
+      int   n = Tickets(id, tk);
+      for(int i = 0; i < n; i++)
+        {
+         if(!PositionSelectByTicket(tk[i])) continue;
+         if(late || ended)
+           {
+            if(otrade.PositionClose(tk[i])) Print("MEEGO AI EA: ", sy, " ", id, (late ? ": time limit, closed" : ": closed by the bot"));
+            else GlobalVariableSet(hold, (double)TimeLocal() + 20);
+            continue;
+           }
+         bool   buy = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+         double open = PositionGetDouble(POSITION_PRICE_OPEN), cur = PositionGetDouble(POSITION_SL), tp = PositionGetDouble(POSITION_TP);
+         double lock = OtherLock(hit, buy ? k.bid - open : open - k.ask, t1, t2);
+         if(lock < 0) continue;
+         double sl = NormalizeDouble(open + (buy ? lock : -lock), dg);
+         if(cur != 0 && (buy ? cur >= sl - pt / 2 : cur <= sl + pt / 2)) continue;   // already there or better
+         if(buy ? sl > k.bid - gap : sl < k.ask + gap) continue;                     // too close to the price for now
+         if(otrade.PositionModify(tk[i], sl, tp)) Print("MEEGO AI EA: ", sy, " ", id, ": SL to ", DoubleToString(sl, dg), (lock > 0 ? " (TP1)" : " (entry)"));
+         else GlobalVariableSet(hold, (double)TimeLocal() + 20);
+        }
+     }
+  }
+// New forex / crypto signals
+void EnterOther()
+  {
+   int open = OtherOpen();
+   for(int i = 0; i < ArraySize(g_oth); i++)
+     {
+      Sig s = g_oth[i];
+      int b = OtherBase(s.sym);
+      if(b < 0 || !OtherOn(b) || s.status != "running" || GlobalVariableCheck(GvDone(s.id8))) continue;
+      if(HasAny(s.id8)) { GlobalVariableSet(GvDone(s.id8), 1); continue; }
+      if(s.pending == 1) continue;
+      if(s.tpHit > 0 || (long)TimeGMT() - (s.filled > 0 ? s.filled : s.time) / 1000 > O_AGE)
+        {
+         GlobalVariableSet(GvDone(s.id8), 2);
+         OtherNote(b, s.id8, "too late to copy");
+         continue;
+        }
+      if(open >= InpOtherMax) { OtherNote(b, s.id8, "the maximum number of forex / crypto signals is open"); continue; }
+      if(!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) || !MQLInfoInteger(MQL_TRADE_ALLOWED)) continue;
+      if(GlobalVariableCheck("MEEGO_T_" + s.id8) && (double)TimeLocal() < GlobalVariableGet("MEEGO_T_" + s.id8)) continue;
+      int r = OpenOther(s, b);
+      if(r > 0) { GlobalVariableSet(GvDone(s.id8), 1); open++; }
+      if(r < 0) GlobalVariableSet(GvDone(s.id8), 3);
+     }
+  }
+// Every second. Entries only with a fresh list of signals
+void OtherWork()
+  {
+   ManageOther();
+   if(TimeLocal() - g_fetched <= 120) EnterOther();
+  }
+// Header lines: what is switched on, and every forex / crypto signal
+string OtherText()
+  {
+   string r = "\nForex: ", w = "";
+   if(!InpForex && !InpCrypto) r = "\nForex: OFF | Crypto: OFF (switch on in the Inputs)";
+   else
+     {
+      string a = "", b = "";
+      for(int i = 0; i < 5; i++)
+         if(OtherOn(i))
+           {
+            string n = OtherSym(i);
+            if(StringLen(n) == 0) n = O_BASE[i] + " not found";
+            if(i < 3) a += (StringLen(a) > 0 ? ", " : "") + n;
+            else      b += (StringLen(b) > 0 ? ", " : "") + n;
+           }
+      r += (InpForex ? "ON (" + a + ")" : "OFF") + " | Crypto: " + (InpCrypto ? "ON (" + b + ")" : "OFF") + " | max " + DoubleToString(MathMax(0.1, MathMin(100, InpOtherMaxRisk)), 0) + "% risk a signal";
+     }
+   for(int i = 0; i < ArraySize(g_oth); i++)
+     {
+      Sig s = g_oth[i];
+      int b = OtherBase(s.sym), p = CountOf(s.id8, true);
+      if(b < 0 || (p == 0 && (s.status != "running" || !OtherOn(b)))) continue;
+      int    d = OtherDigits(b);
+      string sy = OtherSym(b), pips = "";
+      MqlTick k;
+      if(StringLen(sy) > 0 && SymbolInfoTick(sy, k) && k.bid > 0)
+        {
+         int v = (int)MathRound(((k.ask + k.bid) / 2 - s.entry) * s.dir / OtherPip(b));
+         pips = " | " + (v >= 0 ? "+" : "") + IntegerToString(v) + " pips";
+        }
+      string t = (s.dir > 0 ? "BUY " : "SELL ") + s.sym + " " + s.kind + " @ " + DoubleToString(s.entry, d) + pips;
+      if(p > 0) r += "\nIN TRADE: " + t + " | SL " + DoubleToString(s.slNow > 0 ? s.slNow : s.sl, d) + " | TP " + DoubleToString(s.tp1, d) + " / " + DoubleToString(s.tp2, d) + " / " + DoubleToString(s.tp3, d)
+                     + (s.tpHit > 0 ? " | TP" + IntegerToString(s.tpHit) + " hit" : "") + " | " + IntegerToString(p) + " open";
+      else
+        {
+         int n = NoteIndex(s.id8);
+         w += "\nSIGNAL (not in trade): " + t + (n >= 0 ? " | " + g_note[n].why : "");
+        }
+     }
+   return(r + w);
+  }
+
 // Entries and trade management, every second
 void Work()
   {
@@ -1802,6 +2155,7 @@ void OnTimer()
   {
    ulong now = GetTickCount64();
    WatchTick();
+   OtherWork();
    if(g_polled == 0 || now - g_polled >= (ulong)MathMax(10, InpPollSec) * 1000) { g_polled = now; Poll(); return; }
    if(g_fast > 0 && now - g_px >= (ulong)g_fast * 1000) SendPrice();
    if(now - g_ptAt >= 2000) DrawPattern();
@@ -1838,7 +2192,7 @@ string PipsText(Sig &s)
 void Poll()
   {
    if(InpKey == "") { Comment("MEEGO AI EA: paste your EA key in the Inputs (send /ea in the bot)."); return; }
-   string url = InpUrl + "?ea=" + InpKey + PriceQuery() + "&f=1";
+   string url = InpUrl + "?ea=" + InpKey + PriceQuery() + "&f=1" + (InpForex || InpCrypto || OtherOpen() > 0 ? "&x=1" : "");
    char   data[], res[];
    string hdrs;
    ResetLastError();
@@ -1865,6 +2219,7 @@ void Poll()
      }
    g_admin = (StringFind(lines[0], "|ADMIN") > 0);
    ArrayResize(g_sigs, 0);
+   ArrayResize(g_oth, 0);
    ArrayResize(g_mz, 0);
    ArrayResize(g_ml, 0);
    ArrayResize(g_pat, 0);
@@ -1900,7 +2255,15 @@ void Poll()
          continue;
         }
       Sig s;
-      if(!ParseSig(line, s) || !Wanted(s)) continue;
+      if(!ParseSig(line, s)) continue;
+      if(OtherBase(s.sym) >= 0)
+        {
+         int o = ArraySize(g_oth);
+         ArrayResize(g_oth, o + 1);
+         g_oth[o] = s;
+         continue;
+        }
+      if(!Wanted(s)) continue;
       int k = ArraySize(g_sigs);
       ArrayResize(g_sigs, k + 1);
       g_sigs[k] = s;
@@ -1924,6 +2287,8 @@ void Poll()
 void Header()
   {
    string lotTxt = InpFixedLot > 0 ? IntegerToString(InpLayers) + " x " + DoubleToString(InpFixedLot, 2) + " lot" : "risk " + DoubleToString(InpRiskPct, 2) + "%";
-   Comment("MEEGO AI EA 1.45 (" + g_sym + ", " + lotTxt + (TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED) ? "" : ", ALGO TRADING IS OFF") + "): " + g_status + (Quiet() && GetTickCount64() - g_startAt > 120000 ? " - gold is closed, orders wait" : "") + TradingText() + g_ptHead + (g_admin && InpSendData ? "\nPrices to the bot: " + g_data + (g_fast > 0 ? " - live every " + IntegerToString(g_fast) + " s" : "") : ""));
+   string gold = TradingText(), other = OtherText();
+   if(gold == "\nIN TRADE: none" && StringFind(other, "IN TRADE:") >= 0) gold = "";
+   Comment("MEEGO AI EA 1.46 (" + g_sym + ", " + lotTxt + (TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED) ? "" : ", ALGO TRADING IS OFF") + "): " + g_status + (Quiet() && GetTickCount64() - g_startAt > 120000 ? " - gold is closed, orders wait" : "") + gold + other + g_ptHead + (g_admin && InpSendData ? "\nPrices to the bot: " + g_data + (g_fast > 0 ? " - live every " + IntegerToString(g_fast) + " s" : "") : ""));
   }
 //+------------------------------------------------------------------+

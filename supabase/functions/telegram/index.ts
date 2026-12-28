@@ -207,8 +207,8 @@ function signalText(s, title, live) {
   if (ty) tags.push(`🏷 Type: <b>${ty[0]}</b> (${ty[2]})`);
   if (s.zq) tags.push(`Zone strength: ${ZQ_ICON[s.zq] || ""} <b>${s.zq}</b>`);
   const coin = /^BTC/.test(s.sym) ? "BTC" : /^ETH/.test(s.sym) ? "ETH" : "";
-  if (coin) notes.push(`${coin === "BTC" ? "₿" : "Ξ"} ${coin}: 1 pip = $1 of price. The SL is far: 0.01 lot loses about $${(Math.abs(s.entry - (s.sl0 ?? s.sl)) * 0.01).toFixed(2)} at the SL (if 1 lot = 1 ${coin}, check your broker). The MT5 EA does not copy ${coin} signals.${s.kind === "Swing" ? " This trade can run up to 20 days, overnight swap fees may apply." : " Closed after 24 hours at the latest."}`);
-  if (isFx(s.sym)) notes.push(`💱 ${s.sym}: 0.01 lot loses about $${(Math.abs(s.entry - (s.sl0 ?? s.sl)) * 1000 / (s.sym.endsWith("JPY") ? s.entry : 1)).toFixed(2)} at the SL (if 1 lot = 100,000, check your broker). The MT5 EA does not copy forex signals. This trade can run up to 2 weeks, overnight swap fees may apply.`);
+  if (coin) notes.push(`${coin === "BTC" ? "₿" : "Ξ"} ${coin}: 1 pip = $1 of price. The SL is far: 0.01 lot loses about $${(Math.abs(s.entry - (s.sl0 ?? s.sl)) * 0.01).toFixed(2)} at the SL (if 1 lot = 1 ${coin}, check your broker).${s.test ? "" : ` The MT5 EA does not copy ${coin} signals.`}${s.kind === "Swing" ? " This trade can run up to 20 days, overnight swap fees may apply." : " Closed after 24 hours at the latest."}`);
+  if (isFx(s.sym)) notes.push(`💱 ${s.sym}: 0.01 lot loses about $${(Math.abs(s.entry - (s.sl0 ?? s.sl)) * 1000 / (s.sym.endsWith("JPY") ? s.entry : 1)).toFixed(2)} at the SL (if 1 lot = 100,000, check your broker).${s.test ? "" : " The MT5 EA does not copy forex signals."} This trade can run up to 2 weeks, overnight swap fees may apply.`);
   if (s.setup === "STR") notes.push("⏳ Big targets: this trade can run from a few days up to 3 weeks. Overnight swap fees may apply.");
   if (s.setup === "PAT" && s.pattern) tags.push(`📐 Pattern: <b>${esc(s.pattern)}</b>${s.ptf ? " " + MTF(s.ptf) : ""}`);
   if (BETA.length && s.beta && (!s.status || s.status === "running")) notes.push(BETA_LINE);
@@ -3444,7 +3444,7 @@ async function eaFeed(key, q) {
   let { data, error } = await all().or(`data->>status.eq.running,updated_at.gte.${new Date(since).toISOString()}`); // only what the EA needs
   if (error) { console.error("ea feed filter", error); ({ data } = await all()); }
   const n = (v) => (Number.isFinite(Number(v)) ? String(Number(v)) : "0");
-  const rows = (data ?? []).map((r) => ({ id: r.id, ...r.data })).filter((x) => x && x.sym && (x.status === "running" || (x.closedAt || x.time) >= since) && canSeeSignal(a, x) && isGold(x.sym)); // the EA trades gold only
+  const rows = (data ?? []).map((r) => ({ id: r.id, ...r.data })).filter((x) => x && x.sym && (x.status === "running" || (x.closedAt || x.time) >= since) && canSeeSignal(a, x) && (isGold(x.sym) || (q?.get("x") === "1" && (isFx(x.sym) || BTC.syms.includes(x.sym))))); // forex and coins only for an EA that asks for them (1.46+, switched on in its Inputs)
   const lines = rows.map((x) => ["S", x.id, x.kind, x.news || "", x.sym, x.dir, x.order || "instant", x.status, x.pending ? 1 : 0, n(x.entry), n(x.sl0 ?? x.sl),
     ...(x.tps ? x.tps.map(n) : [n(x.tp), "0", "0"]), x.tpHit || 0, n(x.sl), Math.round(x.time || 0), x.expire ?? LIMIT.expire, Math.round(x.filled || 0), n(x.zone?.[0]), n(x.zone?.[1]), n(x.life ?? AUTO[x.kind]?.life), x.wait ? 0 : 1, x.setup || "", n(x.level ?? (x.setup === "SNR" && x.zone ? (x.zone[0] + x.zone[1]) / 2 : 0)), Math.round(x.bt || 0), Math.round(x.lvFrom || x.zf || zoneStart(x))].join("|"));
   if (feed && q.get("f") === "1") { // is a message with a running gold signal on someone's screen? Then the EA may send its price every few seconds
@@ -3682,10 +3682,10 @@ async function cmdAdmin(chatId, a, text) {
       "Post your own too:",
       "<code>/post BUY XAUUSD 4040 4080 3990</code> intraday signal (entry, TP, SL)",
       "<code>/post BUY XAUUSD 4040 4048 4034 scalp</code> scalping signal",
-      "<code>/testsignal buy|sell scalping|intraday|swing [limit]</code> EA test signal (only you get it) · <code>/testend</code> closes it",
+      "<code>/testsignal buy|sell scalping|intraday|swing [limit]</code> EA test signal (only you get it), other pairs: <code>/testsignal buy eurusd</code> (gbpusd, usdjpy, btcusd, ethusd) · <code>/testend</code> closes it",
       "<code>/post SELL XAUUSD 4129 4119 4140 swing Sell area, wait for price</code> swing with a note",
       "<code>/close tp</code> · <code>/close sl</code> · <code>/close be</code> closes the latest running signal (add a pair to choose: <code>/close tp XAUUSD</code>)",
-      "<code>/pattern</code> chart patterns on M1-M5, M15, H1, H4, D1 and W1 now (signals on M15 and up) · <code>/pattern on</code> / <code>off</code> automatic messages",
+      "<code>/pattern</code> chart patterns on M3, M5, M15, H1, H4, D1 and W1 now (signals on M15 and up) · <code>/pattern on</code> / <code>off</code> automatic messages",
       "<code>/chatbot on</code> / <code>off</code> the chatbot for customers",
       "<code>/data</code> broker prices from your EA compared with Twelve Data · <code>/data on</code> / <code>off</code> uses them for signals",
       "",
@@ -3753,6 +3753,8 @@ async function cmdAdmin(chatId, a, text) {
   // A made-up signal at the current price, only for the admin, to check the EA (zone lines, entry, TPs). Not counted anywhere.
   if (cmd === "/testsignal") {
     const words = parts.slice(1).map((w) => w.toLowerCase()), dir = words.includes("sell") ? -1 : 1, limit = words.includes("limit");
+    const other = Object.keys(TEST_SL).find((x) => words.includes(x.toLowerCase()));
+    if (other) return testOther(chatId, other, dir);
     const kind = words.some((w) => /^swing/.test(w)) ? "Swing" : words.some((w) => /^intra/.test(w)) ? "Intraday" : "Scalping";
     const live = marketOpen(new Date(), "XAUUSD") ? await livePrice("XAUUSD").catch(() => null) : null;
     if (live === null) return send(chatId, "No gold price right now (market closed or price not available). Try again later.");
@@ -3770,8 +3772,8 @@ async function cmdAdmin(chatId, a, text) {
   }
   if (cmd === "/testend") {
     const { data } = await db.from("signals").select("id,data").order("updated_at", { ascending: false }).limit(100);
-    const open = (data ?? []).map((r) => ({ id: r.id, ...r.data })).filter((x) => x.test && x.status === "running"), live = open.length ? await livePrice("XAUUSD").catch(() => null) : null;
-    for (const x of open) await setStatus(x, "closed", live ?? x.entry);
+    const open = (data ?? []).map((r) => ({ id: r.id, ...r.data })).filter((x) => x.test && x.status === "running"), live = {};
+    for (const x of open) await setStatus(x, "closed", (live[x.sym] ??= await livePrice(x.sym).catch(() => null)) ?? x.entry);
     return send(chatId, open.length ? `🧪 Closed ${open.length} test signal${open.length > 1 ? "s" : ""}. The EA closes its test trades within about 30 seconds.` : "No test signal is running.");
   }
   if (cmd === "/close") {
@@ -4106,12 +4108,13 @@ async function sendMap(chatId, kind) {
 //   CONFIRMED = 1 full body candle, or 2 candles, closed beyond the line (patBreak)
 //   RETEST    = price came back to the broken line and a confirmation candle rejected it (patRetest)
 const PAT_CHECK = "⚠️ <b>Please Analysis Before Entry</b>"; // admin, 24 Dec 2026: on every chart pattern message and signal
-const PAT_ON = true, PAT_TF = [1, 3, 5, 15, 60, 240, 1440, 10080];
-// Timeframes per kind (admin, 24 Dec 2026): Scalping M1-M5, Intraday M15-H1, Swing H1, H4, D1, W1. M1-M5: the CONFIRMED message only (M1 alone ~47 a week).
-const PAT_SCALP_TF = [1, 3, 5];
+const PAT_ON = true, PAT_TF = [3, 5, 15, 60, 240, 1440, 10080]; // no M1 (admin, 28 Dec 2026: "pattern M1 bnyk fail jadi tkyah buat")
+// Timeframes per kind (admin, 24 Dec 2026): Scalping M3-M5, Intraday M15-H1, Swing H1, H4, D1, W1. M3-M5: the CONFIRMED message only.
+const PAT_SCALP_TF = [3, 5];
 // BUY / SELL signal when a pattern is CONFIRMED (admin, 24 Dec 2026), admin-only trial: entry at the confirmation close, SL beyond the last 3 candles
 // (+0.3 x the average range), the kind's TPs. H1 = Intraday when the stop is up to 200 pips, else Swing. MT5 gold, this rule on every timeframe:
-//   M1 100 days 671 trades -73.5R · M3 10 months 436 -17.9R · M5 12 months 181 -48.6R  -> Scalping signals OFF (pattern messages still sent)
+//   M1 100 days 671 trades -73.5R · M3 10 months 436 -17.9R · M5 12 months 181 -48.6R  -> Scalping signals OFF (M3 and M5 pattern messages still sent)
+//   Again on 28 Dec 2026, only trades with the H1 trend: M1 -31R of 242, M3 -11R of 280, M5 -57R of 238 -> the trend filter does not repair them
 //   M15 12 months 67 trades TP1 55% +517 pips · H1 Intraday 2 years 12 +244 · H1 Swing 36 +2674 · H4 28 months 7 +631 · D1 4 years 6 +562 · W1 1 trade -1075
 const PAT_SIG = { Scalping: false, Intraday: true, Swing: true };
 const PAT_K = { Intraday: { min: 30, max: 200, life: 24, cool: 1, day: 3 }, Swing: { min: 60, max: 600, life: 120, cool: 4, day: 2 }, 1440: { max: 1500, life: 240 }, 10080: { max: 3000, life: 720 } };
@@ -4311,7 +4314,7 @@ async function patternSave(found, now = Date.now()) {
 function patternLines(cfg, now = Date.now()) {
   let m = {};
   try { m = JSON.parse(cfg.pattern_ea || "{}"); } catch { m = {}; }
-  return Object.entries(m).filter(([tf, x]) => now - Number(String(x).split("|")[1]) * 1000 < Math.max(3 * 86400000, 60 * tf * 60000)).map(([, x]) => String(x).replace(/\s*\n\s*/g, " "));
+  return Object.entries(m).filter(([tf, x]) => PAT_TF.includes(Number(tf)) && now - Number(String(x).split("|")[1]) * 1000 < Math.max(3 * 86400000, 60 * tf * 60000)).map(([, x]) => String(x).replace(/\s*\n\s*/g, " "));
 }
 // The chart with the pattern drawn over it: straight lines from swing to swing, the inside shaded, the line that matters, names
 function patternSvg(c, q, tf) {
@@ -4463,7 +4466,7 @@ async function patternScan(G, all = []) {
   for (const tf of PAT_TF) {
     const c = tf >= 1440 ? big[tf] : G(tf), q = c && c.length >= 80 ? findPattern(c) : null;
     if (!q || q.age > PAT.fresh) continue;
-    if (PAT_SCALP_TF.includes(tf) && (q.brk < 0 || q.retest)) continue; // M1-M5: the confirmed message only
+    if (PAT_SCALP_TF.includes(tf) && (q.brk < 0 || q.retest)) continue; // M3-M5: the confirmed message only
     const id = `${tf}|${q.key}|${q.retest ? "R" : q.brk >= 0 ? "C" : "F"}`;
     if (seen[id] || (q.brk < 0 && seen[`${tf}|${q.key}|C`])) continue;
     seen[id] = now; out.push([c, q, tf]);
@@ -4486,7 +4489,7 @@ async function cmdPattern(chatId, opt) {
     return send(chatId, `📐 Automatic pattern messages: <b>${opt.toUpperCase()}</b>`);
   }
   const G = sndCandles("XAUUSD", await candles("XAUUSD", "1min"), await candles("XAUUSD", "15min"), await candles("XAUUSD", "1h")), big = await patternBig(), found = PAT_TF.map((tf) => { const c = tf >= 1440 ? big[tf] : G(tf); return [c, c && c.length >= 80 ? findPattern(c) : null, tf]; }).filter((x) => x[1]);
-  if (!found.length) return send(chatId, "📐 No chart pattern on M1 to W1 right now. I'll send one when it appears.\n\n<code>/pattern off</code> stops the automatic messages.");
+  if (!found.length) return send(chatId, "📐 No chart pattern on M3 to W1 right now. I'll send one when it appears.\n\n<code>/pattern off</code> stops the automatic messages.");
   await patternSave(found).catch((e) => console.error("pattern for the EA failed", e));
   for (const [c, q, tf] of found) await sendPattern([chatId], c, q, tf, G);
 }
@@ -4939,6 +4942,17 @@ async function onMessage(msg) {
     "🖼 /scanner send a chart screenshot for an AI scan",
     "🤖 /ea MT5 EA that copies the signals into MT5",
   ].join("\n"), kb(a));
+}
+
+/* ---------- EA test signals for forex and coins (admin): EA 1.46 with InpForex / InpCrypto on ---------- */
+const TEST_SL = { EURUSD: 0.002, GBPUSD: 0.002, USDJPY: 0.25, BTCUSD: 300, ETHUSD: 30 }; // the stop, in price
+async function testOther(chatId, sym, dir) {
+  const fx = isFx(sym), live = !fx || fxOpen(Date.now()) ? await livePrice(sym).catch(() => null) : null;
+  if (live === null) return send(chatId, `No ${sym} price right now (market closed or price not available). Try again later.`);
+  const d = digits(sym), entry = Number(live.toFixed(d)), sl = Number((live - dir * TEST_SL[sym]).toFixed(d)), kind = fx ? "Swing" : "Intraday";
+  const { error } = await db.from("signals").insert({ id: crypto.randomUUID(), data: { kind, sym, dir, entry, sl, ...tpPlan(sym, dir, entry, sl, [[1], [2], [3]]), order: "instant", life: 1, setup: "MOM", test: true, trial: true, auto: true,
+    note: "EA TEST · price now, not a setup · closes after 1 hour", status: "running", time: Date.now(), src: "TD", closedAt: null } });
+  return send(chatId, error ? "Couldn't save the test signal: " + esc(error.message) : `🧪 Test ${dir > 0 ? "BUY" : "SELL"} ${sym} sent at ${px(entry, sym)}, SL ${px(sl, sym)}. EA 1.46 with ${fx ? "InpForex" : "InpCrypto"} = true should react within about 30 seconds; the reason is on the chart when it doesn't. Send /testend to close it.`);
 }
 
 /* ---------- entry point ---------- */
