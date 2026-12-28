@@ -156,7 +156,7 @@ function lotGuide(s) {
 // Built on the first half and tested on the second, unseen half: A+ 36 trades TP1 64% +2877 pips, A 79 56% +3011, B+ 115 44% -820, B 129 43% -1555,
 // C+ 120 30% -1600, C 99 32% -1562, D 123 35% -433. The other way round: A+ 67% +1846, A 55% +2754, B+ 41%, B 44%, C+ 37%, C 45%, D 37%.
 // Per setup|kind|timeframe: [trades, reached TP1, total R, move p50 in R, move p75 in R]
-const RATE = { "SND|Intraday|15": [50,27,9.2,1.15,4.05], "SND|Intraday|60": [7,2,-3.3,0.89,2.74], "SND|Swing|240": [8,4,2,0.99,2.49], "SNR|Scalping|3": [124,52,0.8,1.05,3.35], "SNR|Scalping|5": [88,36,-0.9,0.91,3.25], "SNR|Intraday|15": [38,18,12.7,1.09,3.58], "SNR|Intraday|60": [7,3,0.4,0.86,3.18], "SNR|Swing|240": [11,3,-2.3,0.88,2.05], "SNR|Swing|1440": [3,2,2.8,0.87,1.98], "REJ|Scalping|3": [433,168,-19.2,0.91,2.66], "REJ|Scalping|5": [211,100,28.2,1.01,3.3], "REJ|Intraday|15": [80,24,-23.4,0.68,2.05], "REJ|Intraday|60": [59,24,-0.2,0.9,2.46], "REJ|Swing|240": [25,10,2,0.74,2.49], "REJ|Swing|1440": [9,4,4.8,0.83,1.89], "QM|Intraday|15": [83,41,4.7,0.93,2.89], "CONT|Intraday|15": [37,16,-7.4,0.78,2.38], "PAT|Intraday|15": [67,37,2.2,1.11,2.88], "PAT|Intraday|60": [12,7,1,1.06,2.67], "PAT|Swing|60": [36,14,6.4,0.96,2.07], "PAT|Swing|240": [7,3,1.7,0.81,1.91], "PAT|Swing|1440": [6,2,-0.2,0.77,1.8], "PAT|Swing|10080": [1,0,-1,0.82,1.97] };
+const RATE = { "SND|Intraday|15": [50,27,9.2,1.15,4.05], "SND|Intraday|60": [7,2,-3.3,0.89,2.74], "SND|Swing|240": [8,4,2,0.99,2.49], "SNR|Scalping|3": [124,52,0.8,1.05,3.35], "SNR|Scalping|5": [88,36,-0.9,0.91,3.25], "SNR|Intraday|15": [38,18,12.7,1.09,3.58], "SNR|Intraday|60": [7,3,0.4,0.86,3.18], "SNR|Swing|240": [11,3,-2.3,0.88,2.05], "SNR|Swing|1440": [3,2,2.8,0.87,1.98], "REJ|Scalping|3": [433,168,-19.2,0.91,2.66], "REJ|Scalping|5": [211,100,28.2,1.01,3.3], "REJ|Intraday|15": [80,24,-23.4,0.68,2.05], "REJ|Intraday|60": [59,24,-0.2,0.9,2.46], "REJ|Swing|240": [25,10,2,0.74,2.49], "REJ|Swing|1440": [9,4,4.8,0.83,1.89], "QM|Intraday|15": [83,41,4.7,0.93,2.89], "SWP|Intraday|60": [98,57,29.4,1.45,2.99], "CONT|Intraday|15": [37,16,-7.4,0.78,2.38], "PAT|Intraday|15": [67,37,2.2,1.11,2.88], "PAT|Intraday|60": [12,7,1,1.06,2.67], "PAT|Swing|60": [36,14,6.4,0.96,2.07], "PAT|Swing|240": [7,3,1.7,0.81,1.91], "PAT|Swing|1440": [6,2,-0.2,0.77,1.8], "PAT|Swing|10080": [1,0,-1,0.82,1.97] };
 const RATE_ALL = { m: 0.426, r: 0.015, am: 2.42, k: 40 }, RATE_CUT = [["A+", 22.6], ["A", 12.6], ["B+", 5.5], ["B", 0.6], ["C+", -6.1], ["C", -14.8]];
 function rateSetup(G, s, setup, kind, tf, at = Date.now()) {
   const g = RATE[setup + "|" + kind + "|" + tf], risk = Math.abs(s.entry - (s.sl0 ?? s.sl)), R = RATE_ALL;
@@ -174,6 +174,7 @@ function rateSetup(G, s, setup, kind, tf, at = Date.now()) {
   }
   if (hr >= 20 || hr < 4) a += 4;
   a -= R.am;
+  if (setup === "SWP") a = 0; // Liquidity Sweep: the market around it told nothing (98 trades, confidence 65%+ reached TP1 in 45%), so its own rate only: 54%, Quality A
   const conf = Math.max(20, Math.min(75, Math.round(((g[1] + R.k * R.m) / (g[0] + R.k)) * 100 + a))), q = ((g[2] + R.k * R.r) / (g[0] + R.k)) * 100 + 2 * a;
   const p5 = (x) => Math.round((x * risk) / pip("XAUUSD") / 5) * 5;
   return { conf, quality: (RATE_CUT.find((x) => q >= x[1]) || ["D"])[0], move: [p5(g[3]), p5(g[4])] };
@@ -582,7 +583,7 @@ async function cmdHistory(chatId, a) {
     const t = s.closedAt || s.time, day = myDay(t, { weekday: "long", day: "numeric", month: "short", year: "numeric" }), p = sigPips(s);
     if (day !== lastDay) rows.push(...(rows.length ? [""] : []), `🗓 <b>${day}</b>`);
     lastDay = day;
-    rows.push(`${isWin(s) ? "✅" : p < 0 ? "❌" : "➖"}${s.tps ? ` TP${s.tpHit || 0}` : ""} ${new Date(t + 8 * 3600000).toISOString().slice(11, 16)} ${s.dir > 0 ? "BUY" : "SELL"} ${esc(s.sym)} · ${esc(s.setup === "SNR" ? "SNR " + s.kind : s.setup === "REJ" ? "Rejection " + s.kind : s.setup === "BRK8" ? "8 AM Break" : s.setup === "KING" ? "Zone King" : s.setup === "QM" ? "QM Reversal" : s.setup === "CONT" ? "Continuation" : s.setup === "MOM" ? "Momentum " + s.kind : s.setup === "PAT" ? "Pattern " + s.kind : s.nine ? "9:59 AM" : s.kind)} <b>${p > 0 ? "+" : ""}${p}</b> pips`);
+    rows.push(`${isWin(s) ? "✅" : p < 0 ? "❌" : "➖"}${s.tps ? ` TP${s.tpHit || 0}` : ""} ${new Date(t + 8 * 3600000).toISOString().slice(11, 16)} ${s.dir > 0 ? "BUY" : "SELL"} ${esc(s.sym)} · ${esc(s.setup === "SNR" ? "SNR " + s.kind : s.setup === "REJ" ? "Rejection " + s.kind : s.setup === "BRK8" ? "8 AM Break" : s.setup === "KING" ? "Zone King" : s.setup === "QM" ? "QM Reversal" : s.setup === "SWP" ? "Liquidity Sweep" : s.setup === "CONT" ? "Continuation" : s.setup === "MOM" ? "Momentum " + s.kind : s.setup === "PAT" ? "Pattern " + s.kind : s.nine ? "9:59 AM" : s.kind)} <b>${p > 0 ? "+" : ""}${p}</b> pips`);
   }
   return send(chatId, [
     "📊 <b>MEEGO AI · Signal history</b> (Malaysia time)",
@@ -2871,6 +2872,64 @@ async function cqScan(sym, G, all, setup) {
   }
 }
 
+/* ---------- Liquidity Sweep (gold H1): the setup of the admin's TikTok video, strong ones only (admin, 28 Dec 2026: "pilih yg top dan solid je") ---------- */
+// SELL (BUY mirrored): price takes out the highest high of the last 10 trading days (`days` H1 candles) = the liquidity above it, makes a small low under that new
+// high (the inducement), closes below that low AND back below the old high, moves on by `leg` x ATR, and then comes back to the low for the first time -> SELL at
+// market. SL `sl` x ATR(H1) from the entry, TP 1R / 2R / 3R, closed after 24 h. One signal per sweep, one running at a time.
+// Replay of this function with the bot's own trade management (JM candles, 3 pips spread): Jan 2020 - Dec 2026 98 trades, TP1 58%, +29.4R; 2020-22 21 +7.2R,
+// Oct 2022 - Jun 2025 52 +15.2R, after that 25 +7.0R; by year -0.9 / +6.2 / +2.1 / +5.9 / -1.6 / +17.4 / +0.3R, 6 in a row without TP1 at worst. About 14 a year.
+// Windows of 3 to 21 days instead of 10 were positive too; random entries with the same stops lose.
+// The video's own version (M30, a new 2-day high) loses: 376 trades since Oct 2022 TP1 35% -15.4R, so it is not used. The 10-day high is what makes it work.
+// H = H1 candles, F = M5 candles, finished ones only. Returns the setups whose low is touched for the first time by the last M5 candle.
+const SWP = { days: 240, near: 10, wait: 12, back: 24, leg: 1, sl: 1.15, off: 0.35, min: 30, max: 300, life: 24, cool: 1 };
+function swpSetups(H, F) {
+  const now = F[F.length - 1], out = [];
+  if (!now) return out;
+  let n = H.length; while (n && H[n - 1].t + 3600000 > now.t) n--; // the H1 candles that were finished before the last M5 candle began
+  if (n < SWP.days + SWP.near + 5) return out;
+  const live = F.slice(-13, -1).filter((x) => x.t >= H[n - 1].t + 3600000), ei = n - 1;
+  for (const d of [1, -1]) {
+    const hi = (x) => (d < 0 ? x.h : -x.l), lo = (x) => (d < 0 ? x.l : -x.h), cl = (x) => (d < 0 ? x.c : -x.c);
+    for (let j = Math.max(SWP.days, ei - SWP.wait - SWP.back); j <= ei - 2; j++) {
+      const L = lo(H[j]);
+      if (hi(now) < L || live.some((x) => hi(x) >= L)) continue; // not there yet, or it was there already
+      if (!(L < lo(H[j - 1]) && L < lo(H[j - 2]) && L <= lo(H[j + 1]))) continue;
+      let ti = j; for (let i = j - SWP.near; i <= j + 1; i++) if (hi(H[i]) > hi(H[ti])) ti = i;
+      const top = hi(H[ti]); let oi = j - SWP.days; for (let i = oi; i < j - SWP.near; i++) if (hi(H[i]) > hi(H[oi])) oi = i;
+      const old = hi(H[oi]); if (top <= old) continue; // no liquidity taken
+      let b = -1; for (let i = j + 2; i <= ei && i < j + SWP.wait; i++) { if (hi(H[i]) > top) break; if (cl(H[i]) < L) { b = i; break; } }
+      if (b < 14 || ei + 1 - b >= SWP.back || cl(H[b]) >= old) continue; // the low is not broken, too long ago, or price stayed above the old high
+      let low = lo(H[b]), back = false; for (let i = b + 1; i <= ei; i++) { if (hi(H[i]) >= L) back = true; low = Math.min(low, lo(H[i])); }
+      const a = cqAtr(H, b);
+      if (back || L - low < SWP.leg * a || Math.abs(now.c - H[j][d < 0 ? "l" : "h"]) > SWP.off * a) continue;
+      out.push({ dir: d, entry: now.c, sl: now.c - d * SWP.sl * a, key: "W" + H[ti].t + d, lvl: d * -L, bt: H[b].t, rt: now.t - (now.t % 3600000), from: H[j].t, sweep: { t: H[ti].t, v: d * -top, old: d * -old, ot: H[oi].t } });
+      break;
+    }
+  }
+  return out;
+}
+async function swpScan(sym, G, all) {
+  const mine = all.filter((s) => s.setup === "SWP" && s.sym === sym && !s.test), H = G(60), F = G(5);
+  if (!H || !F || !F.length || mine.some((s) => s.status === "running")) return;
+  if (Date.now() - Math.max(0, ...mine.map((s) => s.closedAt || s.time)) < SWP.cool * 3600000) return;
+  const used = new Set(mine.map((s) => s.zkey)), d = digits(sym), p = pip(sym), r = (v) => Number(v.toFixed(d));
+  const found = swpSetups(H, F);
+  for (const q of found.length ? found : swpSetups(H, F.slice(0, -1))) { // the candle before the last one too: the M1 prices can be up to 3 minutes old, so a scan can skip a candle
+    if (used.has(q.key)) continue;
+    const s = { dir: q.dir, entry: q.entry, sl: q.sl };
+    if (!(await reprice(s, sym))) continue;
+    const rp = Math.abs(s.entry - s.sl) / p;
+    if ((s.sl - s.entry) * s.dir >= 0 || rp < SWP.min || rp > SWP.max) continue;
+    for (const f of ["entry", "sl"]) s[f] = r(s[f]);
+    const sig = { kind: "Intraday", sym, ...s, ...tpPlan(sym, s.dir, s.entry, s.sl, CQ_TP), ...rateSetup(G, s, "SWP", "Intraday", 60) };
+    await addSignal(all, { ...sig, zkey: q.key, level: r(q.lvl), bt: q.bt, rt: q.rt, lvFrom: q.from, sweep: { ...q.sweep, v: r(q.sweep.v), old: r(q.sweep.old) },
+      order: "instant", life: SWP.life, setup: "SWP", ...autoTag("Intraday"), auto: true,
+      note: `🤖 MEEGO AI · Liquidity Sweep H1 · 10-day ${s.dir < 0 ? "high" : "low"} ${r(q.sweep.old)} swept · retest of ${r(q.lvl)}`,
+      status: "running", time: Date.now(), src: srcNow(), closedAt: null });
+    return;
+  }
+}
+
 /* ---------- Zone map for the EA: the current S&D zones and SNR levels (gold), saved every scan ---------- */
 // S&D: STRONG zones only (admin, 2 Dec 2026): the Zone King rules (kingZones: small base, move away >= 3x ATR, BOS, never touched since)
 // on M15, H1 and H4, the 3 nearest on each side of price per timeframe.
@@ -2978,6 +3037,7 @@ async function autoScan() {
     if (snd && SWING_ON) await strongScan(sym, sndG, all).catch((e) => console.error("Strong Swing failed", e));
     if (snd && KING_ON) await kingScan(sym, sndG, all).catch((e) => console.error("Zone King failed", e));
     if (snd) for (const st of CONT_ON ? ["QM", "CONT"] : ["QM"]) await cqScan(sym, sndG, all, st).catch((e) => console.error(st + " failed", e));
+    if (snd && /^XAU/.test(sym)) await swpScan(sym, sndG, all).catch((e) => console.error("liquidity sweep failed", e));
     if (snd && /^XAU/.test(sym)) await patternScan(sndG, all).catch((e) => console.error("chart patterns failed", e));
     if (snd) await mapSave(sym, sndG).catch((e) => console.error("zone map failed", e));
   }
@@ -3948,7 +4008,7 @@ function zoneName(g, candles, x0, zone, name, info, line = null, mark = null) {
 function chartSvg(o) {
   const all = o.candles, candles = all.slice(-(o.show || all.length)), shift = all.length - candles.length; // S&D: closer, from a little before the zone
   const { title, sub, dir, entry, sl, tps = [], zone = null, zoneFrom = 0, digits = 2, snr = null } = o;
-  const g = mtChart(candles, { title, sub, digits, ...(shift ? { space: Math.round(candles.length * 0.36) } : {}), color: dir > 0 ? "#26a69a" : "#ef5350", must: [entry, sl, ...(tps.length ? [tps[0]] : []), ...(zone || []), ...(snr ? [snr.key] : [])], want: tps.slice(1) });
+  const g = mtChart(candles, { title, sub, digits, ...(shift ? { space: Math.round(candles.length * 0.36) } : {}), color: dir > 0 ? "#26a69a" : "#ef5350", must: [entry, sl, ...(tps.length ? [tps[0]] : []), ...(zone || []), ...(snr ? [snr.key] : []), ...(o.sweep ? [o.sweep.v] : [])], want: tps.slice(1) });
   const { x, y, K, X2, n, step } = g, last = n - 1, xs = x(last) + step / 2, kc = candles[last];
   if (zone) { // the box covers the whole base and runs on past the last candle, its name inside (admin, 25 Dec 2026)
     const i = zoneFrom ? Math.max(0, candles.findIndex((c) => c.t >= zoneFrom)) : 0, x0 = x(i) - step / 2, col = dir > 0 ? K.up : K.dn, name = `${dir > 0 ? "DEMAND" : "SUPPLY"} ZONE`, info = `${Math.min(...zone).toFixed(digits)} - ${Math.max(...zone).toFixed(digits)}${o.zq ? " · " + o.zq : ""}`;
@@ -3967,7 +4027,7 @@ function chartSvg(o) {
   const far = tps.filter(g.inside).sort((a, b) => (b - a) * dir)[0];
   g.box(entry, sl, K.dn, { from: xs, op: 0.16, edge: false });
   if (far !== undefined) g.box(entry, far, K.up, { from: xs, op: 0.13, edge: false });
-  const near0 = (q) => (q && q.to > shift ? { ...q, from: Math.max(0, q.from - shift), to: q.to - shift } : null), st0 = chartStructure(all, dir), st = { choch: near0(st0.choch), bos: near0(st0.bos) }, ch = o.mss ? null : st.choch, breaks = [ch, st.bos].filter(Boolean); // S&D charts already show their MSS
+  const near0 = (q) => (q && q.to > shift ? { ...q, from: Math.max(0, q.from - shift), to: q.to - shift } : null), st0 = chartStructure(all, dir), st = { choch: near0(st0.choch), bos: near0(st0.bos) }, ch = o.mss || o.sweep ? null : st.choch, breaks = o.sweep ? [] : [ch, st.bos].filter(Boolean); // S&D charts already show their MSS
   const fv = o.fvg ? { ...o.fvg, i: candles.findLastIndex((c) => c.t <= o.fvg.t) + 1 } : chartFvg(all, dir, entry, zone && zoneFrom ? all.findIndex((c) => c.t >= (o.zoneBase || zoneFrom)) : -1); // the signal's own FVG (its timeframe) first
   if (fv && !o.fvg) fv.i -= shift;
   if (snr) {
@@ -3988,19 +4048,42 @@ function chartSvg(o) {
     if (bi >= 0 && xb > x0) g.line(snr.key, dir > 0 ? RED : BLUE, { width: 3, from: x0, to: xb, tag: false });
     g.line(snr.key, dir > 0 ? BLUE : RED, { width: 3, from: xb, to: xs, tag: false });
     const nm = snr.rej ? (dir > 0 ? "SUPPORT" : "RESISTANCE") : dir > 0 ? "RBS (NEW SUPPORT)" : "SBR (NEW RESISTANCE)";
-    g.front.push(g.text(Math.max(18, Math.min(x0, xs - 300)), dir > 0 ? ky + 20 : ky - 9, 16, dir > 0 ? BLUE : RED, `${nm} ${snr.key.toFixed(digits)}`, `${g.bold} ${g.halo}`));
+    if (!o.sweep) g.front.push(g.text(Math.max(18, Math.min(x0, xs - 300)), dir > 0 ? ky + 20 : ky - 9, 16, dir > 0 ? BLUE : RED, `${nm} ${snr.key.toFixed(digits)}`, `${g.bold} ${g.halo}`));
     const near = (i) => ({ top: Math.min(...candles.slice(Math.max(0, i - 5), i + 6).map((c) => y(c.h))), low: Math.max(...candles.slice(Math.max(0, i - 5), i + 6).map((c) => y(c.l))) });
-    if (bi >= 0) { const c = candles[bi], ty = dir > 0 ? near(bi).top - 26 : near(bi).low + 36; g.front.push(`<path d="M${x(bi)} ${dir > 0 ? ty + 5 : ty - 15} V${dir > 0 ? y(c.h) - 3 : y(c.l) + 3}" stroke="#f5c542" stroke-width="2"/>` + g.text(Math.min(x(bi), xs - 50), ty, 14, "#f5c542", "BREAKOUT", `${g.bold} ${g.halo} text-anchor="middle"`)); }
-    if (ri >= 0) { const c = candles[ri], cy = dir > 0 ? y(c.l) : y(c.h); let ry = dir > 0 ? Math.max(cy + 28, ky + 40) : Math.min(cy - 18, ky - 30); for (const q of breaks) if (x(q.to) > x(ri) - 110 && x(q.from) < x(ri) && Math.abs(y(q.v) - (ry - 5)) < 24) ry = y(q.v) + (dir > 0 ? 40 : -30); /* clear of the CHoCH / BOS lines and their names */ g.front.push(`<circle cx="${x(ri)}" cy="${cy}" r="10" fill="none" stroke="#ffffff" stroke-width="2"/>` + g.text(x(ri) - 14, ry, 14, "#ffffff", snr.rej ? "REJECTION" : "RETEST", `${g.bold} ${g.halo} text-anchor="end"`)); }
+    if (bi >= 0 && !o.sweep) { const c = candles[bi], ty = dir > 0 ? near(bi).top - 26 : near(bi).low + 36; g.front.push(`<path d="M${x(bi)} ${dir > 0 ? ty + 5 : ty - 15} V${dir > 0 ? y(c.h) - 3 : y(c.l) + 3}" stroke="#f5c542" stroke-width="2"/>` + g.text(Math.min(x(bi), xs - 50), ty, 14, "#f5c542", "BREAKOUT", `${g.bold} ${g.halo} text-anchor="middle"`)); }
+    if (ri >= 0 && !o.sweep) { const c = candles[ri], cy = dir > 0 ? y(c.l) : y(c.h); let ry = dir > 0 ? Math.max(cy + 28, ky + 40) : Math.min(cy - 18, ky - 30); for (const q of breaks) if (x(q.to) > x(ri) - 110 && x(q.from) < x(ri) && Math.abs(y(q.v) - (ry - 5)) < 24) ry = y(q.v) + (dir > 0 ? 40 : -30); /* clear of the CHoCH / BOS lines and their names */ g.front.push(`<circle cx="${x(ri)}" cy="${cy}" r="10" fill="none" stroke="#ffffff" stroke-width="2"/>` + g.text(x(ri) - 14, ry, 14, "#ffffff", snr.rej ? "REJECTION" : "RETEST", `${g.bold} ${g.halo} text-anchor="end"`)); }
   }
   // FVG box and CHoCH line, their names where no other text is
   const textBox = (t) => { const m = t.match(/<text x="([\d.]+)" y="([\d.]+)" font-size="(\d+)"[^>]*>([^<]*)</); if (!m) return null; const w = m[4].length * m[3] * 0.72, X = +m[1] - (/anchor="end"/.test(t) ? w : /anchor="middle"/.test(t) ? w / 2 : 0); return [X, +m[2] - m[3], X + w, +m[2] + 4]; };
   const label = (t, col, spots) => {
     const busy = g.front.flatMap((f) => (f.match(/<text[^>]*>[^<]*</g) || []).map(textBox)).filter(Boolean), w = t.length * 14 * 0.72;
-    const free = ([a, b]) => a > 14 && a + w < xs && b > g.top + 14 && b < g.bottom - 4 && !busy.some((q) => a < q[2] + 4 && a + w > q[0] - 4 && b - 14 < q[3] && b + 4 > q[1]);
+    const free = ([a, b]) => !(o.sweep && snr && Math.abs(b - 5 - y(snr.key)) < 14) && a > 14 && a + w < xs && b > g.top + 14 && b < g.bottom - 4 && !busy.some((q) => a < q[2] + 4 && a + w > q[0] - 4 && b - 14 < q[3] && b + 4 > q[1]);
     const [a, b] = spots.find(free) || spots[0];
     g.front.push(g.text(+a.toFixed(1), +b.toFixed(1), 14, col, t, `${g.bold} ${g.halo}`));
   };
+  if (o.sweep && snr) { // Liquidity Sweep: the old 10-day high (low), the candle that took it, the broken low (high) and its retest. Every name goes to the nearest free spot
+    const up = dir < 0, w = o.sweep, si = Math.max(0, g.at(w.t)), bi = Math.max(0, g.at(snr.bt)), ri = Math.max(0, g.at(snr.rt)), k0 = Math.max(0, g.at(snr.from)), GOLD = "#f5c542";
+    const v = y(w.old), ky = y(snr.key), lx = x(Math.max(0, g.at(w.ot))), sx = x(si), sy = up ? y(candles[si].h) : y(candles[si].l), by = up ? y(candles[bi].l) : y(candles[bi].h), rx = x(ri), ry = up ? y(candles[ri].h) : y(candles[ri].l);
+    g.line(w.old, GOLD, { width: 2, dash: "7 5", from: Math.min(lx, sx - 40), to: sx, tag: false });
+    for (const [a, b, c] of [[sx, sy, GOLD], [rx, ry, "#ffffff"]]) g.front.push(`<circle cx="${a}" cy="${b}" r="10" fill="none" stroke="${c}" stroke-width="2"/>`);
+    const busy = candles.map((c, i) => [x(i) - step / 2, y(c.h), x(i) + step / 2, y(c.l)]).concat([[Math.min(lx, sx - 40), v - 2, sx, v + 2], [x(k0), ky - 2, xs, ky + 2], [sx - 11, sy - 11, sx + 11, sy + 11], [rx - 11, ry - 11, rx + 11, ry + 11], [x(last) - 11, ry - 30, xs, ry + 30]]);
+    const put = (t, col, ax, ay, tx, ty) => { // t: the name, wanted at (ax, ay), belongs to the point (tx, ty)
+      const half = t.length * 14 * 0.36 + 3, all = busy.concat(g.front.flatMap((f) => (f.match(/<text[^>]*>[^<]*</g) || []).map(textBox)).filter(Boolean)); let best = null;
+      for (let dy = -240; dy <= 240; dy += 6) for (let dx = -300; dx <= 300; dx += 10) {
+        const cx = ax + dx, cy = ay + dy, s = Math.hypot(dx, dy);
+        if ((best && s >= best.s) || cx - half < 16 || cx + half > xs - 4 || cy < g.top + 14 || cy > g.bottom - 14) continue;
+        if (!all.some((q) => cx - half < q[2] + 3 && cx + half > q[0] - 3 && cy - 9 < q[3] + 3 && cy + 9 > q[1] - 3)) best = { s, cx, cy };
+      }
+      const { cx, cy } = best || { cx: ax, cy: ay }, ex = Math.max(cx - half, Math.min(cx + half, tx)), ey = Math.abs(ty - cy) < 9 ? cy : cy + Math.sign(ty - cy) * 9;
+      if (Math.hypot(tx - ex, ty - ey) > 22) g.front.push(`<path d="M${ex.toFixed(1)} ${ey.toFixed(1)} L${tx} ${ty}" stroke="${col}" stroke-width="1.5" opacity="0.8"/>`);
+      g.front.push(g.text(cx.toFixed(1), (cy + 5).toFixed(1), 14, col, t, `${g.bold} ${g.halo} text-anchor="middle"`));
+    }, q = up ? -1 : 1;
+    put("LIQUIDITY SWEEP", GOLD, sx, sy + q * 24, sx, sy + q * 11);
+    put("RETEST", "#ffffff", rx - 46, ry + q * 22, rx, ry + q * 11);
+    put(`10-DAY ${up ? "HIGH" : "LOW"} ${w.old.toFixed(digits)}`, GOLD, Math.min(lx, sx - 40) - 40, v + q * 14, Math.min(lx, sx - 40), v);
+    put(`${up ? "SBR" : "RBS"} ${snr.key.toFixed(digits)}`, up ? K.red : K.blue, (x(bi) + xs) / 2, ky + q * 15, (x(bi) + xs) / 2, ky);
+    put("BREAKOUT", GOLD, x(bi), by - q * 24, x(bi), by - q * 3);
+  }
   if (fv && fv.i > 0) {
     const a = x(fv.i - 1), t = y(fv.hi), b = y(fv.lo);
     g.box(fv.lo, fv.hi, "#b388ff", { from: a, to: xs, op: 0.28 });
@@ -4030,17 +4113,17 @@ function resvgFonts() {
   return resvgReady;
 }
 async function signalChart(s) {
-  const mom = s.setup === "MOM", tf = s.kind === "Swing" || mom ? "1h" : "15min", h4 = s.setup === "STR" || (mom && s.kind === "Swing"), min = h4 ? 240 : tf === "1h" ? 60 : 15, raw = (await candles(s.sym, tf)).filter((x) => x.t <= s.time);
+  const mom = s.setup === "MOM", swp = s.setup === "SWP" && s.sweep, tf = s.kind === "Swing" || mom || swp ? "1h" : "15min", h4 = s.setup === "STR" || (mom && s.kind === "Swing"), min = h4 ? 240 : tf === "1h" ? 60 : 15, raw = (await candles(s.sym, tf)).filter((x) => x.t <= s.time);
   const list = (h4 ? (isFx(s.sym) ? fxH4(raw) : groupShift(raw, 240, mom ? 0 : 2 * 3600000)) : raw).slice(-CHART_N);
   if (list.length < 20) return null;
   const word = s.dir > 0 ? "BUY" : "SELL", my = new Date(s.time + 8 * 3600000), zt = Number((String(s.zkey || "").match(/^Z(\d{13})/) || [])[1] || 0);
   const why = String(s.note || "").replace(/^🤖 MEEGO AI · /, "").replace(/^(Demand|Supply) zone \S+ [\d.]+ - [\d.]+ · /, "");
-  const label = s.test ? "EA TEST" : mom ? "MOMENTUM" : h4 ? "STRONG SWING" : s.setup === "SNR" ? "SNR " + s.kind.toUpperCase() : s.setup === "REJ" ? "REJECTION " + s.kind.toUpperCase() : s.setup === "BRK8" ? "8 AM BREAK" : s.setup === "KING" ? "ZONE KING" : s.setup === "QM" ? "QM REVERSAL" : s.setup === "CONT" ? "CONTINUATION" : s.setup === "PAT" ? String(s.pattern || "PATTERN") : s.nine ? "9:59 AM SETUP" : s.news === "pre" ? "NEWS" : s.news === "recovery" ? "RECOVERY" : s.news === "ai" ? "AI NEWS" : s.news === "after" ? "NEWS BREAKOUT" : (s.zq ? "S&D " : "") + s.kind.toUpperCase();
+  const label = s.test ? "EA TEST" : mom ? "MOMENTUM" : h4 ? "STRONG SWING" : s.setup === "SNR" ? "SNR " + s.kind.toUpperCase() : s.setup === "REJ" ? "REJECTION " + s.kind.toUpperCase() : s.setup === "BRK8" ? "8 AM BREAK" : s.setup === "KING" ? "ZONE KING" : s.setup === "QM" ? "QM REVERSAL" : s.setup === "SWP" ? "LIQUIDITY SWEEP" : s.setup === "CONT" ? "CONTINUATION" : s.setup === "PAT" ? String(s.pattern || "PATTERN") : s.nine ? "9:59 AM SETUP" : s.news === "pre" ? "NEWS" : s.news === "recovery" ? "RECOVERY" : s.news === "ai" ? "AI NEWS" : s.news === "after" ? "NEWS BREAKOUT" : (s.zq ? "S&D " : "") + s.kind.toUpperCase();
   // S&D: show the zone from close by, 25 candles before its base
-  const zf = Number(s.zf) || zt, zi = s.zq && zf ? list.findIndex((x) => x.t >= zf) : -1, show = zi > 0 ? Math.min(list.length, Math.max(60, list.length - zi + 25)) : 0;
+  const zf = Number(s.zf) || zt, zi = s.zq && zf ? list.findIndex((x) => x.t >= zf) : -1, show = zi > 0 ? Math.min(list.length, Math.max(60, list.length - zi + 25)) : swp ? 80 : 0;
   const opts = {
     show, zoneBase: zt, candles: list, dir: s.dir, entry: s.entry, sl: s.sl0 ?? s.sl, tps: s.tps || [s.tp], zone: h4 ? s.dz ?? null : Array.isArray(s.zone) && s.setup !== "SNR" && s.setup !== "REJ" ? s.zone : null, zoneFrom: zf, tf: min, digits: digits(s.sym), zq: s.zq, mss: s.mss, fvg: s.fvg,
-    snr: ((s.setup === "SNR" || s.setup === "REJ") && Array.isArray(s.zone)) || (s.setup === "CONT" && s.bt && s.level) ? { key: s.level ?? (s.zone[0] + s.zone[1]) / 2, va: s.va, zone: s.zone, bt: s.bt, rt: s.rt, from: s.lvFrom, rej: s.setup === "REJ" } : null,
+    snr: ((s.setup === "SNR" || s.setup === "REJ") && Array.isArray(s.zone)) || ((s.setup === "CONT" || swp) && s.bt && s.level) ? { key: s.level ?? (s.zone[0] + s.zone[1]) / 2, va: s.va, zone: s.zone, bt: s.bt, rt: s.rt, from: s.lvFrom, rej: s.setup === "REJ" } : null, sweep: swp || null,
     title: `${label} ${word} ${s.sym}`, sub: `${h4 ? "H4" : min === 60 ? "H1" : "M15"} · ${my.toISOString().slice(0, 10).split("-").reverse().join("/")} ${my.toISOString().slice(11, 16)} MYT${why ? " · " + why.slice(0, 90) : ""}`,
   };
   const svg = chartSvg(opts);
@@ -4593,7 +4676,7 @@ async function audience(kind, trial = false) {
 async function broadcast(chats, text) {
   for (const c of chats) { await send(c, text); await new Promise((r) => setTimeout(r, 60)); }
 }
-const setupOf = (s) => s.setup === "MOM" ? "MOMENTUM" : s.setup === "STR" ? "STRONG SWING" : s.setup === "SNR" ? "SNR BREAKOUT" : s.setup === "REJ" ? "SNR REJECTION" : s.setup === "QM" ? "QM REVERSAL" : s.setup === "CONT" ? "CONTINUATION" : s.setup === "PAT" ? "CHART PATTERN"
+const setupOf = (s) => s.setup === "MOM" ? "MOMENTUM" : s.setup === "STR" ? "STRONG SWING" : s.setup === "SNR" ? "SNR BREAKOUT" : s.setup === "REJ" ? "SNR REJECTION" : s.setup === "QM" ? "QM REVERSAL" : s.setup === "SWP" ? "LIQUIDITY SWEEP" : s.setup === "CONT" ? "CONTINUATION" : s.setup === "PAT" ? "CHART PATTERN"
   : s.setup === "BRK8" ? "8 AM BREAK" : s.setup === "KING" ? "ZONE KING" : s.nine ? "9:59 AM" : s.news === "ai" ? "AI NEWS" : s.news ? "NEWS" : /^Z\d/.test(String(s.zkey || "")) ? "S&amp;D" : "";
 async function onDbEvent(ev) {
   if (ev.event === "signals") {
@@ -4837,7 +4920,7 @@ MT5 EA (button 🤖 MT5 EA sends the file and the member's own key)
 - Key leaked: send /ea reset for a new one.
 
 TRADING WORDS
-Supply zone = price fell hard from there, sellers may be waiting; demand zone = the opposite. SNR = support and resistance. BOS = break of structure, price closes past the last swing. MSS / CHoCH = the first sign that the short-term direction changes. FVG = a gap left by a fast move. RBS / SBR = broken resistance becomes support / broken support becomes resistance. Liquidity = stops resting above highs or below lows. Retest = price comes back to a broken level. QM = Quasimodo reversal. Explain chart patterns (double top, head and shoulders, triangle, wedge, flag) when asked.`;
+Supply zone = price fell hard from there, sellers may be waiting; demand zone = the opposite. SNR = support and resistance. BOS = break of structure, price closes past the last swing. MSS / CHoCH = the first sign that the short-term direction changes. FVG = a gap left by a fast move. RBS / SBR = broken resistance becomes support / broken support becomes resistance. Liquidity = stops resting above highs or below lows. Liquidity Sweep (a gold Intraday signal on H1, about 1 a month) = price takes the highest high or lowest low of the last 10 trading days, turns back inside, breaks the small swing under or over it, and the entry is the retest of that swing. Retest = price comes back to a broken level. QM = Quasimodo reversal. Explain chart patterns (double top, head and shoulders, triangle, wedge, flag) when asked.`;
 // Markdown bold only, everything else escaped, so Telegram never rejects the message
 function chatHtml(t) {
   return esc(String(t).replace(/^#+\s*/gm, "").replace(/```\w*\n?/g, "").trim().slice(0, 3500)).replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>").replace(/^\* /gm, "• ").replace(/^- /gm, "• ");
