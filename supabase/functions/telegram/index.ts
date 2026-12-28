@@ -4076,8 +4076,9 @@ function mapLine(mp, k, price, up, view = () => true) {
   return [];
 }
 const MTF = (m) => (m >= 10080 ? "W1" : m >= 1440 ? "D1" : m >= 60 ? "H" + m / 60 : "M" + m);
-// The name of a zone inside its box, clear of the candles and of `avoid` (boxes [x1, y1, x2, y2]: the SNR and price lines and their names). false = no room
-function mapName(g, candles, x0, z, name, info, avoid) {
+// The name of a zone inside its box, clear of the candles and of `avoid` (boxes [x1, y1, x2, y2]: the SNR and price lines and their names). A zone with a
+// line through it has no room inside: its name goes just above or below the box (`others` = the other zones), as far right as it fits. false = no room at all
+function mapName(g, candles, x0, z, name, info, avoid, others = []) {
   const { x, y, X2 } = g, t = Math.max(g.top, y(z.hi)), b = Math.min(g.bottom, y(z.lo)), my = (t + b) / 2, mx = (x0 + X2) / 2, a = `${g.bold} text-anchor="middle"`;
   const w = (s, k) => s.length * k * 0.7, one = name + " " + info;
   const tries = [...[24, 20, 17].map((k) => ({ k, h: k + 20, w: Math.max(w(name, k), w(info, 13)), two: true })), ...[16, 14].map((k) => ({ k, h: k + 4, w: w(one, k), txt: one })), ...[17, 14].map((k) => ({ k, h: k + 4, w: w(name, k), txt: name }))];
@@ -4090,6 +4091,16 @@ function mapName(g, candles, x0, z, name, info, avoid) {
       const l = cx - o.w / 2 - 4, r = cx + o.w / 2 + 4, up = cy - o.h / 2, low = cy + o.h / 2;
       if (avoid.some((q) => q[0] < r && q[2] > l && q[1] < low && q[3] > up) || candles.some((c, i) => x(i) > l && x(i) < r && y(c.h) < low + 2 && y(c.l) > up - 2)) continue;
       g.front.push(o.two ? g.text(cx.toFixed(1), (up + o.k * 0.9).toFixed(1), o.k, "#ffffff", name, a) + g.text(cx.toFixed(1), (low - 3).toFixed(1), 13, "#d5d8df", info, a) : g.text(cx.toFixed(1), (cy + o.k * 0.36).toFixed(1), o.k, "#ffffff", o.txt, a));
+      return true;
+    }
+  }
+  for (const k of [16, 14, 12]) {
+    const W = w(one, k), h = k + 4;
+    for (const gap of [5, 12, 20, 30, 42]) for (let cx = X2 - W / 2 - 8; cx >= Math.max(12, x0 - W) + W / 2 + 4; cx -= 8) for (const up of z.dir < 0 ? [t - gap - h, b + gap] : [b + gap, t - gap - h]) {
+      const l = cx - W / 2 - 4, r = cx + W / 2 + 4, low = up + h;
+      if (up < g.top + 3 || low > g.bottom - 3 || [...avoid, ...others].some((q) => q[0] < r && q[2] > l && q[1] < low && q[3] > up) || candles.some((c, i) => x(i) > l && x(i) < r && y(c.h) < low + 2 && y(c.l) > up - 2)) continue;
+      g.front.push(g.text(cx.toFixed(1), (up + k * 0.95).toFixed(1), k, z.dir > 0 ? g.K.up : g.K.dn, one, a));
+      avoid.push([l, up, r, low]);
       return true;
     }
   }
@@ -4124,7 +4135,7 @@ function mapChartSvg(candles, zones, levels, price, title, sub) {
   for (const z of zones) {
     const i = z.t < candles[0].t ? 0 : Math.max(0, candles.findIndex((c) => c.t >= z.t)), col = z.dir > 0 ? K.up : K.dn;
     const x0 = x(i) - step / 2, name = `${MTF(z.tf)} ${z.dir > 0 ? "DEMAND" : "SUPPLY"} ZONE`, info = `${z.lo.toFixed(2)} - ${z.hi.toFixed(2)}`;
-    g.box(z.lo, z.hi, col, { from: x0, op: 0.3, name: mapName(g, candles, x0, z, name, info, avoid) ? "" : name + " " + info });
+    g.box(z.lo, z.hi, col, { from: x0, op: 0.3, name: mapName(g, candles, x0, z, name, info, avoid, zones.filter((o) => o !== z).map((o) => [12, y(o.hi) - 2, g.X2, y(o.lo) + 2])) ? "" : name + " " + info });
   }
   lines();
   g.line(price, "#c9ced8", { width: 1 });
