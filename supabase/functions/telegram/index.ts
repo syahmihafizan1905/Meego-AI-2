@@ -314,7 +314,7 @@ async function cmdSignal(chatId, a, kind) {
     scanAnimation(chatId, kind),
   ]);
   if (!list.length && a.admin && kind === "Swing" && !SWING_ON) return send(chatId, "⏸ <b>Swing ditutup</b> sejak 25 Dis (SL besar, signal sebenar rugi). Scalping dan Intraday masih jalan.", { reply_markup: ADMIN_MENU });
-  if (!list.length && a.admin && /^(Scalping|Intraday|Swing)$/.test(kind)) return sendMap(chatId, kind); // no setup yet: the zones the bot is waiting at
+  if (!list.length && !TRIAL.includes(kind) && /^(Scalping|Intraday|Swing)$/.test(kind)) return sendMap(chatId, a, kind); // no setup yet: the zones the bot is waiting at
   if (!list.length) return send(chatId, TRIAL.includes(kind) && !a.admin ? `No ${kind.toLowerCase()} signal right now. Auto ${kind.toLowerCase()} signals are paused while we re-test the setup.${kind === "Scalping" ? " News signals still come here." : kind === "Intraday" ? " The 9:59 AM setup still comes here." : ""}` : kindOf(kind).none);
   const prices = { now: true };
   for (const s of list.slice(0, 3)) await sendLive(chatId, s, kindOf(kind).title, await priceOf(s.sym, prices));
@@ -2039,6 +2039,10 @@ function zoneGrade(z) {
   const p = (z.imp >= 3 ? 2 : z.imp >= 2 ? 1 : 0) + (z.nb <= 2 ? 2 : z.nb <= 4 ? 1 : 0);
   return p >= 3 ? "STRONGEST" : p >= 1 ? "STRONG" : "WEAK";
 }
+// How solid a zone is, for the zone mapping: the grade's own points (speed of the move away, short base), +2 fresh, +1 liquidity, +1 H1 / +2 H4
+function zonePoints(z, tf) {
+  return (z.imp >= 3 ? 2 : z.imp >= 2 ? 1 : 0) + (z.nb <= 2 ? 2 : z.nb <= 4 ? 1 : 0) + (z.f ? 0 : 2) + (z.liqO || z.same >= SM.snr ? 1 : 0) + (tf >= 240 ? 2 : tf >= 60 ? 1 : 0);
+}
 function smStrong(c) { // strong trend: structure AND price beyond a sloping EMA50
   const s = smStruct(c); if (!s || c.length < 70) return 0;
   const e = ema(c.slice(-300).map((x) => x.c), 50), v = e[e.length - 1], o = e[e.length - 6], cl = c[c.length - 1].c;
@@ -2853,12 +2857,14 @@ async function cqScan(sym, G, all, setup) {
 // S&D: STRONG zones only (admin, 2 Dec 2026): the Zone King rules (kingZones: small base, move away >= 3x ATR, BOS, never touched since)
 // on M15, H1 and H4, the 3 nearest on each side of price per timeframe.
 // SNR: levels with 2+ touches (snrLevels) on M15, H1, H4 and D1, the 3 nearest above and below price per timeframe.
+// snd = the zones of the S&D signals (smZones: BOS, not closed through, fresh or on the first return), for the Telegram zone mapping (admin, 28 Dec 2026:
+// "kalau tkde setup send laa zone supply and demand, snr"). The Zone King list drops a zone on its first touch and was empty in 95 of 100 checks.
 // Kept in app_settings "map_<SYM>" as JSON; eaFeed sends it as Z| and L| lines, the EA (1.32+) draws them.
 const MAP = { zoneTf: [15, 60, 240], levelTf: [15, 60, 240, 1440], each: 3, far: 8 };
 async function mapSave(sym, G) {
   const L = G(5), price = L && L.length ? L[L.length - 1].c : null;
   if (!price) return;
-  const d = digits(sym), r = (v) => Number(v.toFixed(d)), zones = [], levels = [];
+  const d = digits(sym), r = (v) => Number(v.toFixed(d)), zones = [], levels = [], snd = [];
   for (const tf of MAP.zoneTf) {
     const c = G(tf); if (!c || c.length < 60) continue;
     const a = atr(c);
@@ -2867,6 +2873,7 @@ async function mapSave(sym, G) {
         .sort((x, y) => Math.abs((dir > 0 ? x.top : x.bot) - price) - Math.abs((dir > 0 ? y.top : y.bot) - price))
         .reduce((out, q) => (out.length < MAP.each && !out.some((o) => q.bot <= o.top && q.top >= o.bot) ? [...out, q] : out), []); // overlapping zones: keep the nearest
       for (const q of z) zones.push([tf, dir, r(q.bot), r(q.top), q.t, q.f ? 1 : 0]);
+      for (const q of smZones(c, dir)) if (q.brk && q.imp >= 1.5 && !(q.f && q.fage > SM.touch) && Math.abs((dir > 0 ? q.top : q.bot) - price) <= MAP.far * a) snd.push([tf, dir, r(q.bot), r(q.top), q.t0, q.f ? 1 : 0, zonePoints(q, tf)]);
     }
   }
   for (const tf of MAP.levelTf) {
@@ -2875,7 +2882,7 @@ async function mapSave(sym, G) {
     const up = lv.filter((l) => l.v > price).sort((x, y) => x.v - y.v).slice(0, MAP.each), dn = lv.filter((l) => l.v < price).sort((x, y) => y.v - x.v).slice(0, MAP.each);
     for (const l of up.concat(dn)) levels.push([tf, r(l.v), l.n, l.first || l.last]);
   }
-  await db.from("app_settings").upsert({ key: "map_" + sym, value: JSON.stringify({ t: Date.now(), price: r(price), zones, levels }) });
+  await db.from("app_settings").upsert({ key: "map_" + sym, value: JSON.stringify({ t: Date.now(), price: r(price), zones, levels, snd }) });
 }
 // Last saved copy of the candles (no API call); asks for new ones when it is over 20 minutes old
 async function savedCandles(sym, interval) {
@@ -4041,62 +4048,93 @@ async function sendChart(chats, s) {
   }
 }
 
-/* ---------- zone map picture: no setup yet -> the zones and SNR lines of that kind (admin only for now) ---------- */
+/* ---------- zone mapping: no setup yet -> the zones and SNR lines of that kind, for the admin and customers (28 Dec 2026) ---------- */
 // Same map the EA draws (app_settings map_XAUUSD, saved every scan). Per kind: Scalping M15 zones + M15 lines, Intraday M15/H1 zones + M15/H1 lines,
 // Swing H1/H4 zones + H4/D1 lines. Chart: M15 (Swing H1), last 70 candles plus room on the right.
 const MAPK = { Scalping: { z: [15, 60], l: [15], tf: "15min", m: 15 }, Intraday: { z: [15, 60], l: [15, 60], tf: "15min", m: 15 }, Swing: { z: [60, 240], l: [240, 1440], tf: "1h", m: 60 } };
 const MAP_NEAR = 2; // zones shown on each side of price (Telegram map and EA)
 const MAP_LINES = 1; // SNR lines on each side: the nearest support and resistance only (admin, 25 Dec 2026)
 const MTF = (m) => (m >= 10080 ? "W1" : m >= 1440 ? "D1" : m >= 60 ? "H" + m / 60 : "M" + m);
+// The name of a zone inside its box, clear of the candles and of `avoid` (boxes [x1, y1, x2, y2]: the SNR and price lines and their names). false = no room
+function mapName(g, candles, x0, z, name, info, avoid) {
+  const { x, y, X2 } = g, t = Math.max(g.top, y(z.hi)), b = Math.min(g.bottom, y(z.lo)), my = (t + b) / 2, mx = (x0 + X2) / 2, a = `${g.bold} text-anchor="middle"`;
+  const w = (s, k) => s.length * k * 0.7, one = name + " " + info;
+  const tries = [...[24, 20, 17].map((k) => ({ k, h: k + 20, w: Math.max(w(name, k), w(info, 13)), two: true })), ...[16, 14].map((k) => ({ k, h: k + 4, w: w(one, k), txt: one })), ...[17, 14].map((k) => ({ k, h: k + 4, w: w(name, k), txt: name }))];
+  for (const o of tries) {
+    const ys = [], xs = [];
+    for (let v = t + o.h / 2 + 2; v <= b - o.h / 2 - 2; v += 3) ys.push(v);
+    for (let v = x0 + o.w / 2 + 8; v <= X2 - o.w / 2 - 8; v += 6) xs.push(v);
+    ys.sort((p, q) => Math.abs(p - my) - Math.abs(q - my)); xs.sort((p, q) => Math.abs(p - mx) - Math.abs(q - mx));
+    for (const cy of ys) for (const cx of xs) {
+      const l = cx - o.w / 2 - 4, r = cx + o.w / 2 + 4, up = cy - o.h / 2, low = cy + o.h / 2;
+      if (avoid.some((q) => q[0] < r && q[2] > l && q[1] < low && q[3] > up) || candles.some((c, i) => x(i) > l && x(i) < r && y(c.h) < low + 2 && y(c.l) > up - 2)) continue;
+      g.front.push(o.two ? g.text(cx.toFixed(1), (up + o.k * 0.9).toFixed(1), o.k, "#ffffff", name, a) + g.text(cx.toFixed(1), (low - 3).toFixed(1), 13, "#d5d8df", info, a) : g.text(cx.toFixed(1), (cy + o.k * 0.36).toFixed(1), o.k, "#ffffff", o.txt, a));
+      return true;
+    }
+  }
+  return false;
+}
 function mapChartSvg(candles, zones, levels, price, title, sub) {
   const cH = Math.max(...candles.map((c) => c.h)), cL = Math.min(...candles.map((c) => c.l)), room = (cH - cL) * 0.2, near = (v) => v <= cH + room && v >= cL - room;
   const g = mtChart(candles, { title, sub, color: "#f5c542", must: [price], want: [...levels.map((l) => l.v), ...zones.flatMap((z) => [z.lo, z.hi])].filter(near) });
   const { x, y, K, step } = g;
-  for (const z of zones) {
-    const i = z.t < candles[0].t ? 0 : Math.max(0, candles.findIndex((c) => c.t >= z.t)), col = z.dir > 0 ? K.up : K.dn;
-    const x0 = x(i) - step / 2, name = `${MTF(z.tf)} ${z.dir > 0 ? "DEMAND" : "SUPPLY"} ZONE`, info = `${z.lo.toFixed(2)} - ${z.hi.toFixed(2)}`;
-    g.box(z.lo, z.hi, col, { from: x0, op: 0.3, name: zoneName(g, candles, x0, [z.lo, z.hi], name, info) ? "" : name + " " + info });
-  }
   // lines closer than 16 px are the same area: one line, both timeframes in its name
   const rows = [];
   for (const l of [...levels].sort((a, b) => b.tf - a.tf)) { const r = rows.find((r) => (r.v > price) === (l.v > price) && Math.abs(y(r.v) - y(l.v)) < 16); if (r) { if (!r.tfs.includes(l.tf)) r.tfs.push(l.tf); r.n = Math.max(r.n, l.n); } else rows.push({ ...l, tfs: [l.tf] }); }
-  for (const r of rows) g.line(r.v, r.v > price ? K.red : K.blue, { width: r.tf >= 60 ? 2.4 : 1.6, dash: "16 8", name: `${r.tfs.map(MTF).join("+")} ${r.v > price ? "RESISTANCE" : "SUPPORT"} (${r.n}x)`, under: r.v < price });
+  const label = (r) => `${r.tfs.map(MTF).join("+")} ${r.v > price ? "RESISTANCE" : "SUPPORT"} (${r.n}x)`;
+  const avoid = [price, ...rows.map((r) => r.v)].map((v) => [0, y(v) - 3, g.X2, y(v) + 3]).concat(rows.map((r) => { const base = y(r.v) + (r.v < price ? 17 : -7); return [g.X2 - 14 - label(r).length * 10.5, base - 15, g.X2, base + 5]; }));
+  const lines = () => { for (const r of rows) g.line(r.v, r.v > price ? K.red : K.blue, { width: r.tf >= 60 ? 2.4 : 1.6, dash: "16 8", name: label(r), under: r.v < price }); };
+  for (const z of zones) {
+    const i = z.t < candles[0].t ? 0 : Math.max(0, candles.findIndex((c) => c.t >= z.t)), col = z.dir > 0 ? K.up : K.dn;
+    const x0 = x(i) - step / 2, name = `${MTF(z.tf)} ${z.dir > 0 ? "DEMAND" : "SUPPLY"} ZONE`, info = `${z.lo.toFixed(2)} - ${z.hi.toFixed(2)}`;
+    g.box(z.lo, z.hi, col, { from: x0, op: 0.3, name: mapName(g, candles, x0, z, name, info, avoid) ? "" : name + " " + info });
+  }
+  lines();
   g.line(price, "#c9ced8", { width: 1 });
   return g.svg();
 }
-async function sendMap(chatId, kind) {
-  const k = MAPK[kind], NL = String.fromCharCode(10);
+// One of each (admin, 28 Dec 2026: "pastikan 1 snr 1 snd, cari yg paling kuat dan solid"): the strongest supply, demand, resistance and support that the
+// chart can show; the nearest one when two are equally strong. view(v) = is this price on the chart
+function mapPick(mp, k, price, view) {
+  const zs = (mp.snd ?? []).filter((z) => k.z.includes(z[0]) && (z[1] > 0 ? price >= z[2] : price <= z[3]) && view(z[1] > 0 ? z[3] : z[2])).map(([tf, dir, lo, hi, t, , s]) => ({ tf, dir, lo, hi, t, s, d: Math.max(0, dir > 0 ? price - hi : lo - price) }));
+  const ls = mp.levels.filter((l) => k.l.includes(l[0]) && view(l[1])).map(([tf, v, n, t]) => ({ tf, v, n, t, s: n + (tf >= 1440 ? 3 : tf >= 240 ? 2 : tf >= 60 ? 1 : 0), d: Math.abs(v - price) }));
+  const top = (list) => list.sort((a, b) => b.s - a.s || a.d - b.d).slice(0, 1), sz = top(zs.filter((z) => z.dir < 0)), dz = top(zs.filter((z) => z.dir > 0));
+  if (sz.length && dz.length && sz[0].lo <= dz[0].hi) (sz[0].s >= dz[0].s ? dz : sz).pop(); // never two zones on the same prices
+  return { dz, sz, up: top(ls.filter((l) => l.v > price)), dn: top(ls.filter((l) => l.v < price)) };
+}
+async function sendMap(chatId, a, kind) {
+  const k = MAPK[kind], NL = String.fromCharCode(10), my = a.admin, name = kind.toLowerCase();
   let mp = null;
   try { mp = JSON.parse((await settings())["map_XAUUSD"] || "null"); } catch { mp = null; }
-  if (!mp || Date.now() - mp.t > 30 * 60000) return send(chatId, `No ${kind.toLowerCase()} setup right now, and the zone map isn't ready (market closed or no fresh prices).`, { reply_markup: ADMIN_MENU });
-  const zones = mp.zones.filter((z) => k.z.includes(z[0])).map(([tf, dir, lo, hi, t]) => ({ tf, dir, lo, hi, t }));
-  const levels = mp.levels.filter((l) => k.l.includes(l[0])).map(([tf, v, n, t]) => ({ tf, v, n, t }));
-  const price = (await livePrice("XAUUSD").catch(() => null)) ?? mp.price, p = pip("XAUUSD"), d = (v) => Math.round(Math.abs(v - price) / p);
-  const dz = zones.filter((z) => z.dir > 0).sort((a, b) => b.hi - a.hi).slice(0, MAP_NEAR), sz = zones.filter((z) => z.dir < 0).sort((a, b) => a.lo - b.lo).slice(0, MAP_NEAR);
-  const up = levels.filter((l) => l.v > price).sort((a, b) => a.v - b.v).slice(0, MAP_LINES), dn = levels.filter((l) => l.v < price).sort((a, b) => b.v - a.v).slice(0, MAP_LINES);
+  if (!mp || Date.now() - mp.t > 30 * 60000) return send(chatId, my ? `No ${name} setup right now, and the zone mapping isn't ready (market closed or no fresh prices).` : kindOf(kind).none, kb(a));
+  const price = (await priceOf("XAUUSD", { now: true }).catch(() => null)) ?? mp.price, p = pip("XAUUSD"), X = (v) => `<code>${px(v, "XAUUSD")}</code>`;
+  const c = (await candles("XAUUSD", k.tf)).slice(-CHART_N), cH = Math.max(...c.map((x) => x.h)), cL = Math.min(...c.map((x) => x.l)), room = (cH - cL) * 0.2;
+  const { dz, sz, up, dn } = mapPick(mp, k, price, (v) => !c.length || (v <= cH + room && v >= cL - room));
+  const none = my ? "tiada dekat" : "none nearby", line = (l) => (l.length ? l.map((l) => `${MTF(l.tf)} ${X(l.v)}`).join(" · ") : none);
+  const row = (z) => { const d = Math.round((z.dir > 0 ? price - z.hi : z.lo - price) / p); return `• ${MTF(z.tf)} <code>${px(z.lo, "XAUUSD")} – ${px(z.hi, "XAUUSD")}</code> · ${d <= 0 ? (my ? "harga dalam zone sekarang" : "price is here now") : d + (my ? " pips lagi" : " pips away")}`; };
+  const list = (l) => (l.length ? l.map(row) : ["• " + none]);
   const text = [
-    `🗺 <b>${kind.toUpperCase()} · ZONE MAP</b> (admin only)`,
-    `Belum ada setup ${kind.toLowerCase()}. Ni zone dan line yang bot tengah tunggu · XAUUSD <code>${px(price, "XAUUSD")}</code>`,
+    `🗺 <b>${kind.toUpperCase()} · ZONE MAPPING</b>`,
+    `${my ? `Belum ada setup ${name}. Ni zone dan line yang bot tengah tunggu` : `No ${name} setup yet. These are the zones and lines to watch`} · XAUUSD ${X(price)}`,
     "",
-    "🟥 <b>Supply</b> (cari SELL bila harga naik ke sini)",
-    ...(sz.length ? sz.map((z) => `• ${MTF(z.tf)} <code>${px(z.lo, "XAUUSD")} – ${px(z.hi, "XAUUSD")}</code> · ${d(z.lo)} pips lagi`) : ["• tiada dekat"]),
-    "🟩 <b>Demand</b> (cari BUY bila harga turun ke sini)",
-    ...(dz.length ? dz.map((z) => `• ${MTF(z.tf)} <code>${px(z.lo, "XAUUSD")} – ${px(z.hi, "XAUUSD")}</code> · ${d(z.hi)} pips lagi`) : ["• tiada dekat"]),
+    `🟥 <b>Supply</b> (${my ? "cari SELL bila harga naik ke sini" : "look for SELL when price comes up here"})`,
+    ...list(sz),
+    `🟩 <b>Demand</b> (${my ? "cari BUY bila harga turun ke sini" : "look for BUY when price comes down here"})`,
+    ...list(dz),
     "",
-    "🔴 <b>Resistance</b>: " + (up.length ? up.map((l) => `${MTF(l.tf)} <code>${px(l.v, "XAUUSD")}</code>`).join(" · ") : "tiada dekat"),
-    "🔵 <b>Support</b>: " + (dn.length ? dn.map((l) => `${MTF(l.tf)} <code>${px(l.v, "XAUUSD")}</code>`).join(" · ") : "tiada dekat"),
+    `🔴 <b>Resistance</b>: ${line(up)}`,
+    `🔵 <b>Support</b>: ${line(dn)}`,
     "",
-    "EA tanda zone dan line ni dalam MT5. Signal keluar sendiri bila harga sampai dan setup lengkap.",
+    my ? "Signal keluar sendiri bila harga sampai dan setup lengkap." : "This is not an entry signal. You'll get a message here when a setup is complete.",
   ].join(NL);
-  await send(chatId, text, { reply_markup: ADMIN_MENU });
-  await db.from("app_settings").upsert({ key: "map_view", value: kind }); // the EA now shows this kind's map
-  const list = (await candles("XAUUSD", k.tf)).slice(-CHART_N);
-  if (list.length < 20) return;
-  const svg = mapChartSvg(list, [...dz, ...sz], [...up, ...dn], price, `${kind.toUpperCase()} ZONE MAP XAUUSD`, `${MTF(k.m)} · zones ${k.z.map(MTF).join("/")} · SNR ${k.l.map(MTF).join("/")} · waiting for a setup`);
+  await send(chatId, text, kb(a));
+  if (my) await db.from("app_settings").upsert({ key: "map_view", value: kind }); // the admin's EA now shows this kind's map
+  if (c.length < 20) return;
+  const svg = mapChartSvg(c, [...dz, ...sz], [...up, ...dn], price, `${kind.toUpperCase()} ZONE MAPPING XAUUSD`, `${MTF(k.m)} · zones ${k.z.map(MTF).join("/")} · SNR ${k.l.map(MTF).join("/")} · waiting for a setup`);
   const fontBuffers = await resvgFonts();
   const png = new Resvg(svg, { font: { fontBuffers, defaultFontFamily: "DejaVu Sans", loadSystemFonts: false }, fitTo: { mode: "width", value: 1280 } }).render().asPng();
   const fd = new FormData();
-  fd.append("chat_id", String(chatId)); fd.append("caption", `🗺 ${kind} zone map`);
+  fd.append("chat_id", String(chatId)); fd.append("caption", `🗺 ${kind} zone mapping`);
   fd.append("photo", new Blob([png], { type: "image/png" }), "map.png");
   await fetch(`https://api.telegram.org/bot${TOKEN}/sendPhoto`, { method: "POST", body: fd }).catch(() => null);
 }
