@@ -535,6 +535,7 @@ async function cmdStrategy(chatId) {
     "• <b>Selepas news</b>: actual, candle M15 pertama dan trend H1 sama arah → tunggu M15 tutup di luar candle news.",
     "• <b>🔮 AI forecast</b> untuk news akan datang.",
     "• 🌊 <b>Liquidity Sweep</b> (📈 H1): harga ambil high/low 10 hari → low/high kecil pecah dan tutup balik di dalam → harga balik retest → entry. SL 30–300 pips, TP 1R / 2R / 3R. Lebih kurang 1 sebulan.",
+    "• 🧱 <b>Drop Base Drop / Rally Base Rally</b> (📈 M30): harga jatuh → rehat dalam base kecil (4–12 candle) → jatuh kuat lagi → harga balik ke base → entry. BUY sebaliknya. SL 30–300 pips, TP 1R / 2R / 3R. Lebih kurang 1–2 sebulan.",
     "",
     "<b>🎯 TP</b>",
     "• ⚡ Scalping: 50–100 / 100–200 / 200–500 pips",
