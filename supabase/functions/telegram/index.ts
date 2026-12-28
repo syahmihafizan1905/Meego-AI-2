@@ -179,6 +179,10 @@ function rateSetup(G, s, setup, kind, tf, at = Date.now()) {
   return { conf, quality: (RATE_CUT.find((x) => q >= x[1]) || ["D"])[0], move: [p5(g[3]), p5(g[4])] };
 }
 const rateLines = (s) => (s.conf ? [`🤖 AI Confidence: <b>${s.conf}%</b> (chance to reach TP1)`, `⭐ Quality Setup: <b>${s.quality}</b>`, `📏 Expected Move: <b>${s.move[0]}-${s.move[1]} pips</b>`] : []);
+// ⭐ TOP SETUP (admin, 28 Dec 2026): Quality A / A+ and AI Confidence 50%+; for Swing the confidence told nothing, so only the quality counts. A label only,
+// every signal still goes out. Replay of the live rules, 1261 gold trades: TOP 385 trades TP1 49% +104.8R, the other 876 trades 37% -70.7R; on M3-H1 trades
+// older than the RATE table (A / A+ and 50%+) 215 trades 48% +45.7R. News, coins and forex have no rating, so never this label. plain = levels of a pattern that is no signal.
+const isTop = (s) => !!s.conf && !s.test && !s.plain && /^A/.test(s.quality || "") && (s.kind === "Swing" || s.conf >= 50);
 // The admin's four Swing types (25 Dec 2026), by the distance to the last target
 const SWING_TYPES = [["Short Swing", 400, "up to 400 pips"], ["Medium Swing", 800, "400-800 pips"], ["Strong Swing", 1500, "800-1,500 pips"], ["Major Trend Swing", Infinity, "1,500+ pips"]];
 const swingType = (s) => (s.kind === "Swing" && s.tps && /^XAU/.test(s.sym) ? SWING_TYPES.find((x) => pipsBetween(s.tps[s.tps.length - 1], s.entry, s.sym) <= x[1]) : null);
@@ -188,6 +192,7 @@ function signalText(s, title, live) {
   const side = s.order === "limit" ? `${dot} <b>${word} LIMIT ${esc(s.sym)}</b>` : s.order === "instant" ? `${dot} <b>${word} ${esc(s.sym)}</b> · INSTANT ENTRY` : `${dot} <b>${word}</b> <b>${esc(s.sym)}</b>`;
   const lines = [
     `<b>${esc(title)}</b>`,
+    ...(isTop(s) ? ["⭐ <b>TOP SETUP</b>"] : []),
     side,
     "",
     `Entry: <code>${px(s.entry, s.sym)}</code>`,
@@ -4493,7 +4498,7 @@ function patternCaption(c, q, tf, G, sent) {
   if (!plan) return patternText(q, tf, sent ? "📡 The signal with Entry, TP and SL is in the next message." : "");
   if (!plan.s) return patternText(q, tf, `No setup: the stop is ${plan.risk} pips (allowed ${plan.k.min}-${plan.k.max}).`);
   const s = plan.s, state = q.retest ? "✅✅ RETEST CONFIRMED" : "✅ CONFIRMED";
-  const body = signalText(s, `📐 ${q.name} · ${MTF(tf)} · ${s.kind.toUpperCase()}`).split("\n").filter((x) => !/^📐 Pattern:|Trade smart|Avoid full margin/.test(x)).join("\n").replace(/\n{3,}/g, "\n\n");
+  const body = signalText({ ...s, plain: true }, `📐 ${q.name} · ${MTF(tf)} · ${s.kind.toUpperCase()}`).split("\n").filter((x) => !/^📐 Pattern:|Trade smart|Avoid full margin/.test(x)).join("\n").replace(/\n{3,}/g, "\n\n");
   return body.replace(" · INSTANT ENTRY", "").replace("\n\nEntry:", `\n${state}\n\nEntry:`).replace("\n\n" + DISCLAIMER, `\n📍 Pattern target: <code>${px(q.target, "XAUUSD")}</code>\n\n<i>Levels from the confirmation candle. Not tracked as a live signal.</i>`);
 }
 // BUY / SELL when a pattern is confirmed (see PAT_SIG); the latest finished candle must be the confirmation candle.
@@ -4718,7 +4723,7 @@ THE SERVICE
 - __STATUS__
 - Also sent by itself: chart pattern pictures (M3 to W1; FORMING and CONFIRMED are information, the signal is a separate message and only on M15 and up), news messages for 🔴 USD news (AI forecast about a day before, plan 1 hour before, signal 2 minutes before, result afterwards, sometimes a breakout signal after the news). With no running setup, the ⚡ 📈 ⭐ buttons show a ZONE MAPPING: the strongest supply and demand zone, resistance on the tip of an A and support on the tip of a V of the closing prices. It is not an entry signal. The AI forecast is new and has very few results yet.
 - Signal messages: Entry, entry zone, TP1, TP2, TP3 and SL. At TP1: close half, secure the profit and set breakeven. The bot then says which: HOLD (SL to entry, momentum is still good, aim for TP2/TP3) or PROTECT (SL to entry +10 pips, momentum is weak), so the rest should close around break-even at worst; after TP2 it goes to TP1. The pips in History are counted with 1/3 closed at each TP, so a member who closes half at TP1 can get a slightly different result. "Running pips" is the profit now, "Floating pips" a loss now.
-- Labels on some signals: AI Confidence = how often similar setups reached TP1 in past data, not a promise. Quality Setup A+ (best) to D comes from the same past data. Expected Move = how far similar trades usually went before the SL. Zone strength STRONGEST / STRONG / WEAK is about the zone only.
+- Labels on some signals: AI Confidence = how often similar setups reached TP1 in past data, not a promise. Quality Setup A+ (best) to D comes from the same past data. Expected Move = how far similar trades usually went before the SL. Zone strength STRONGEST / STRONG / WEAK is about the zone only. ⭐ TOP SETUP = Quality A or A+ and AI Confidence 50% or more (Swing: Quality A or A+). In past data these did better than the rest, but about half of them still did not reach TP1, so it is not a promise. Signals without it are normal signals; news, crypto and forex signals have no rating, so they never show it.
 - Plans: Basic, Pro and Ultimate have the SAME access; only the number of days and the price differ, see PRICES. Days left are kept when a member renews or changes plan. Renew: 👤 My plan > Renew > choose a plan > choose the payment method; the bot sends that QR and account number; pay the exact amount, send the receipt here, the admin approves. Never give a bank account number yourself.
 
 MT5 EA (button 🤖 MT5 EA sends the file and the member's own key)
@@ -4738,7 +4743,7 @@ function chatHtml(t) {
 async function chatContext(a, chatId) {
   const { data } = await db.from("signals").select("id,data").order("updated_at", { ascending: false }).limit(100);
   const list = (data ?? []).map((r) => r.data).filter((s) => s && s.sym && !s.test && canSeeSignal(a, s)), pr = await prices();
-  const one = (s) => `${s.kind} ${s.dir > 0 ? "BUY" : "SELL"} ${s.sym} entry ${px(s.entry, s.sym)}, SL ${px(s.sl0 ?? s.sl, s.sym)}, TP ${(s.tps || [s.tp]).map((t) => px(t, s.sym)).join(" / ")}, TPs hit ${s.tpHit || 0}${s.quality ? `, quality ${s.quality}, confidence ${s.conf}%` : ""}${s.zq ? `, zone ${s.zq}` : ""}`;
+  const one = (s) => `${s.kind} ${s.dir > 0 ? "BUY" : "SELL"} ${s.sym} entry ${px(s.entry, s.sym)}, SL ${px(s.sl0 ?? s.sl, s.sym)}, TP ${(s.tps || [s.tp]).map((t) => px(t, s.sym)).join(" / ")}, TPs hit ${s.tpHit || 0}${s.quality ? `, quality ${s.quality}, confidence ${s.conf}%${isTop(s) ? ", TOP SETUP" : ""}` : ""}${s.zq ? `, zone ${s.zq}` : ""}`;
   const run = list.filter((s) => s.status === "running").slice(0, 5), done = list.filter((s) => s.status !== "running" && s.closedAt).sort((x, y) => y.closedAt - x.closedAt).slice(0, 5);
   return [
     `MEMBER DATA (now: ${new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 16).replace("T", " ")} Malaysia time)`,
