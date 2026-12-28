@@ -4068,14 +4068,16 @@ function chartSvg(o) {
     for (const [a, b, c] of [[sx, sy, GOLD], [rx, ry, "#ffffff"]]) g.front.push(`<circle cx="${a}" cy="${b}" r="10" fill="none" stroke="${c}" stroke-width="2"/>`);
     const busy = candles.map((c, i) => [x(i) - step / 2, y(c.h), x(i) + step / 2, y(c.l)]).concat([[Math.min(lx, sx - 40), v - 2, sx, v + 2], [x(k0), ky - 2, xs, ky + 2], [sx - 11, sy - 11, sx + 11, sy + 11], [rx - 11, ry - 11, rx + 11, ry + 11], [x(last) - 11, ry - 30, xs, ry + 30]]);
     const put = (t, col, ax, ay, tx, ty) => { // t: the name, wanted at (ax, ay), belongs to the point (tx, ty)
-      const half = t.length * 14 * 0.36 + 3, all = busy.concat(g.front.flatMap((f) => (f.match(/<text[^>]*>[^<]*</g) || []).map(textBox)).filter(Boolean)); let best = null;
+      const half = t.length * 14 * 0.36 + 3, words = g.front.flatMap((f) => (f.match(/<text[^>]*>[^<]*</g) || []).map(textBox)).filter(Boolean), all = busy.concat(words); let best = null;
+      const lead = (cx, cy) => { const ex = Math.max(cx - half, Math.min(cx + half, tx)), ey = Math.abs(ty - cy) < 9 ? cy : cy + Math.sign(ty - cy) * 9, far = Math.hypot(tx - ex, ty - ey); return far > 22 ? Array.from({ length: 21 }, (_, i) => [ex + ((tx - ex) * i) / 20, ey + ((ty - ey) * i) / 20]) : []; }; // the thin line from the name to its point
       for (let dy = -240; dy <= 240; dy += 6) for (let dx = -300; dx <= 300; dx += 10) {
         const cx = ax + dx, cy = ay + dy, s = Math.hypot(dx, dy);
         if ((best && s >= best.s) || cx - half < 16 || cx + half > xs - 4 || cy < g.top + 14 || cy > g.bottom - 14) continue;
-        if (!all.some((q) => cx - half < q[2] + 3 && cx + half > q[0] - 3 && cy - 9 < q[3] + 3 && cy + 9 > q[1] - 3)) best = { s, cx, cy };
+        if (!all.some((q) => cx - half < q[2] + 3 && cx + half > q[0] - 3 && cy - 9 < q[3] + 3 && cy + 9 > q[1] - 3) && !lead(cx, cy).some(([a, b]) => words.some((q) => a > q[0] - 2 && a < q[2] + 2 && b > q[1] - 1 && b < q[3] + 1))) best = { s, cx, cy };
       }
-      const { cx, cy } = best || { cx: ax, cy: ay }, ex = Math.max(cx - half, Math.min(cx + half, tx)), ey = Math.abs(ty - cy) < 9 ? cy : cy + Math.sign(ty - cy) * 9;
-      if (Math.hypot(tx - ex, ty - ey) > 22) g.front.push(`<path d="M${ex.toFixed(1)} ${ey.toFixed(1)} L${tx} ${ty}" stroke="${col}" stroke-width="1.5" opacity="0.8"/>`);
+      const { cx, cy } = best || { cx: ax, cy: ay }, ln = lead(cx, cy);
+      if (ln.length) g.front.push(`<path d="M${ln[0].map((e) => e.toFixed(1)).join(" ")} L${tx} ${ty}" stroke="${col}" stroke-width="1.5" opacity="0.8"/>`);
+      busy.push(...ln.map(([a, b]) => [a - 2, b - 4, a + 2, b + 4]));
       g.front.push(g.text(cx.toFixed(1), (cy + 5).toFixed(1), 14, col, t, `${g.bold} ${g.halo} text-anchor="middle"`));
     }, q = up ? -1 : 1;
     put("LIQUIDITY SWEEP", GOLD, sx, sy + q * 24, sx, sy + q * 11);
