@@ -3553,7 +3553,7 @@ async function addCustomer(adminId, ref, tier, days) {
     return send(adminId, `✅ ${esc(nameOf(u))} → <b>${tier}</b> until <b>${end}</b>. They've been notified.`);
   }
   await db.from("tg_pending").upsert({ ref, tier, days, created_at: new Date().toISOString() });
-  return send(adminId, `✅ Saved: <b>${esc(showRef(ref))}</b> → <b>${tier}</b>, ${days} days.\n\nSend them this link. When they press START, the plan turns on by itself:\nhttps://t.me/${await botName()}`);
+  return send(adminId, `✅ Saved: <b>${esc(showRef(ref))}</b> → <b>${tier}</b>, ${days} days.\n\nSend them this link. When they press START, the plan turns on by itself:\nhttps://t.me/${await botName()}?start=join`);
 }
 const tierButtons = (ref) => ({ inline_keyboard: [TIERS.map((t) => ({ text: t, callback_data: `t|${ref}|${t}` }))] });
 const dayButtons = (ref, tier) => ({ inline_keyboard: [[7, 14, 30].map((d) => ({ text: `${d} days`, callback_data: `d|${ref}|${tier}|${d}` })), [90, 180, 365].map((d) => ({ text: `${d} days`, callback_data: `d|${ref}|${tier}|${d}` }))] });
@@ -4966,7 +4966,7 @@ const INTRO = [
   "",
   "⚠️ Trade smart. Use a lot size you can afford to lose.",
   "",
-  "👇 Tap START to begin",
+  "👇 Tap START or /start to begin", // /start can be tapped too, for when Telegram shows no START button
 ].join("\n");
 Deno.serve(async (req) => {
   if (req.method === "GET") {
@@ -4986,6 +4986,7 @@ Deno.serve(async (req) => {
     const me = await tg("getMe", {});
     const hook = await tg("setWebhook", { url: cfg.telegram_url, secret_token: secret, allowed_updates: ["message", "callback_query"], drop_pending_updates: true });
     await tg("setMyCommands", { commands: [
+      { command: "start", description: "Start here" },
       { command: "scalping", description: off("Scalping") ? "Scalping (being re-tested)" : "Scalping signals" },
       { command: "intraday", description: off("Intraday") ? "Intraday (being re-tested)" : "Intraday signals" },
       { command: "swing", description: off("Swing") ? "Swing (being re-tested)" : "Priority Swing" },
