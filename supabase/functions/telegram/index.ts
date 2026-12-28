@@ -4897,7 +4897,7 @@ async function onMessage(msg) {
       for (const ad of admins) await send(ad.chat_id, `✅ ${esc(showRef(p.ref))} pressed START. <b>${esc(p.tier)}</b> is now active until <b>${end}</b>.`);
       return;
     }
-    if (!a.rawTier) return showPlans(chatId, "🤖 <b>Welcome to MEEGO AI</b>\nAI gold signals, delivered here on Telegram.\n\n💳 <b>Choose a plan</b>");
+    if (!a.rawTier) return showPlans(chatId, "🤖 <b>Welcome to MEEGO AI</b>\nAI gold, forex and crypto signals, delivered here on Telegram.\n\n💳 <b>Choose a plan</b>");
   }
 
   if (t.startsWith("/start")) {
@@ -4956,6 +4956,18 @@ async function testOther(chatId, sym, dir) {
 }
 
 /* ---------- entry point ---------- */
+// What a new customer sees above Telegram's START button, before anything else (wording approved by the admin, 28 Dec 2026). Plain text, max 512 characters.
+const INTRO = [
+  "🤖 MEEGO AI",
+  "Gold, forex and crypto signals with Entry, TP and SL.",
+  "",
+  "⚡ Scalping · 📈 Intraday · ⭐ Swing",
+  "🧭 Direction · 📰 News · 🖼 Chart Scanner",
+  "",
+  "⚠️ Trade smart. Use a lot size you can afford to lose.",
+  "",
+  "👇 Tap START to begin",
+].join("\n");
 Deno.serve(async (req) => {
   if (req.method === "GET") {
     const q = new URL(req.url).searchParams, ea = q.get("ea"), px = q.get("px");
@@ -4985,8 +4997,9 @@ Deno.serve(async (req) => {
       { command: "ask", description: "Ask MEEGO AI a question" },
       { command: "ea", description: "MT5 EA (auto-copy signals)" },
     ] });
+    const intro = await tg("setMyDescription", { description: INTRO });
     const ok = me.ok && hook.ok;
-    return new Response(ok ? `MEEGO bot connected: @${me.result.username}. You can close this page.` : `Couldn't connect the bot: ${JSON.stringify(me.ok ? hook : me)}`, { status: ok ? 200 : 500, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+    return new Response(ok ? `MEEGO bot connected: @${me.result.username}. You can close this page.${intro.ok ? "" : " The START text was not saved: " + JSON.stringify(intro)}` : `Couldn't connect the bot: ${JSON.stringify(me.ok ? hook : me)}`, { status: ok ? 200 : 500, headers: { "Content-Type": "text/plain; charset=utf-8" } });
   }
   if (req.method !== "POST") return new Response("ok");
   if (req.headers.get("x-meego-secret")) {
