@@ -533,6 +533,7 @@ async function cmdStrategy(chatId) {
     "• <b>💎 Strong Swing</b>: W1 arah → D1 pullback ke zone → H4 CHoCH/BOS + FVG. TP 800 / 1,150 / 1,500 pips.",
     "• <b>Selepas news</b>: actual, candle M15 pertama dan trend H1 sama arah → tunggu M15 tutup di luar candle news.",
     "• <b>🔮 AI forecast</b> untuk news akan datang.",
+    "• 🌊 <b>Liquidity Sweep</b> (📈 H1): harga ambil high/low 10 hari → low/high kecil pecah dan tutup balik di dalam → harga balik retest → entry. SL 30–300 pips, TP 1R / 2R / 3R. Lebih kurang 1 sebulan.",
     "",
     "<b>🎯 TP</b>",
     "• ⚡ Scalping: 50–100 / 100–200 / 200–500 pips",
