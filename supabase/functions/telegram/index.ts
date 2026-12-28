@@ -156,7 +156,7 @@ function lotGuide(s) {
 // Built on the first half and tested on the second, unseen half: A+ 36 trades TP1 64% +2877 pips, A 79 56% +3011, B+ 115 44% -820, B 129 43% -1555,
 // C+ 120 30% -1600, C 99 32% -1562, D 123 35% -433. The other way round: A+ 67% +1846, A 55% +2754, B+ 41%, B 44%, C+ 37%, C 45%, D 37%.
 // Per setup|kind|timeframe: [trades, reached TP1, total R, move p50 in R, move p75 in R]
-const RATE = { "SND|Intraday|15": [50,27,9.2,1.15,4.05], "SND|Intraday|60": [7,2,-3.3,0.89,2.74], "SND|Swing|240": [8,4,2,0.99,2.49], "SNR|Scalping|3": [124,52,0.8,1.05,3.35], "SNR|Scalping|5": [88,36,-0.9,0.91,3.25], "SNR|Intraday|15": [38,18,12.7,1.09,3.58], "SNR|Intraday|60": [7,3,0.4,0.86,3.18], "SNR|Swing|240": [11,3,-2.3,0.88,2.05], "SNR|Swing|1440": [3,2,2.8,0.87,1.98], "REJ|Scalping|3": [433,168,-19.2,0.91,2.66], "REJ|Scalping|5": [211,100,28.2,1.01,3.3], "REJ|Intraday|15": [80,24,-23.4,0.68,2.05], "REJ|Intraday|60": [59,24,-0.2,0.9,2.46], "REJ|Swing|240": [25,10,2,0.74,2.49], "REJ|Swing|1440": [9,4,4.8,0.83,1.89], "QM|Intraday|15": [83,41,4.7,0.93,2.89], "SWP|Intraday|60": [98,57,29.4,1.45,2.99], "CONT|Intraday|15": [37,16,-7.4,0.78,2.38], "PAT|Intraday|15": [67,37,2.2,1.11,2.88], "PAT|Intraday|60": [12,7,1,1.06,2.67], "PAT|Swing|60": [36,14,6.4,0.96,2.07], "PAT|Swing|240": [7,3,1.7,0.81,1.91], "PAT|Swing|1440": [6,2,-0.2,0.77,1.8], "PAT|Swing|10080": [1,0,-1,0.82,1.97] };
+const RATE = { "SND|Intraday|15": [50,27,9.2,1.15,4.05], "SND|Intraday|60": [7,2,-3.3,0.89,2.74], "SND|Swing|240": [8,4,2,0.99,2.49], "SNR|Scalping|3": [124,52,0.8,1.05,3.35], "SNR|Scalping|5": [88,36,-0.9,0.91,3.25], "SNR|Intraday|15": [38,18,12.7,1.09,3.58], "SNR|Intraday|60": [7,3,0.4,0.86,3.18], "SNR|Swing|240": [11,3,-2.3,0.88,2.05], "SNR|Swing|1440": [3,2,2.8,0.87,1.98], "REJ|Scalping|3": [433,168,-19.2,0.91,2.66], "REJ|Scalping|5": [211,100,28.2,1.01,3.3], "REJ|Intraday|15": [80,24,-23.4,0.68,2.05], "REJ|Intraday|60": [59,24,-0.2,0.9,2.46], "REJ|Swing|240": [25,10,2,0.74,2.49], "REJ|Swing|1440": [9,4,4.8,0.83,1.89], "QM|Intraday|15": [83,41,4.7,0.93,2.89], "SWP|Intraday|60": [98,57,29.4,1.45,2.99], "DBD|Intraday|30": [60,35,14.3,1.2,2.59], "CONT|Intraday|15": [37,16,-7.4,0.78,2.38], "PAT|Intraday|15": [67,37,2.2,1.11,2.88], "PAT|Intraday|60": [12,7,1,1.06,2.67], "PAT|Swing|60": [36,14,6.4,0.96,2.07], "PAT|Swing|240": [7,3,1.7,0.81,1.91], "PAT|Swing|1440": [6,2,-0.2,0.77,1.8], "PAT|Swing|10080": [1,0,-1,0.82,1.97] };
 const RATE_ALL = { m: 0.426, r: 0.015, am: 2.42, k: 40 }, RATE_CUT = [["A+", 22.6], ["A", 12.6], ["B+", 5.5], ["B", 0.6], ["C+", -6.1], ["C", -14.8]];
 function rateSetup(G, s, setup, kind, tf, at = Date.now()) {
   const g = RATE[setup + "|" + kind + "|" + tf], risk = Math.abs(s.entry - (s.sl0 ?? s.sl)), R = RATE_ALL;
@@ -174,6 +174,7 @@ function rateSetup(G, s, setup, kind, tf, at = Date.now()) {
   }
   if (hr >= 20 || hr < 4) a += 4;
   a -= R.am;
+  if (setup === "DBD") a = 0; // Drop Base Drop: 60 trades are too few to learn from the market around it, so its own rate only: 52%, Quality A
   if (setup === "SWP") a = 0; // Liquidity Sweep: the market around it told nothing (98 trades, confidence 65%+ reached TP1 in 45%), so its own rate only: 54%, Quality A
   const conf = Math.max(20, Math.min(75, Math.round(((g[1] + R.k * R.m) / (g[0] + R.k)) * 100 + a))), q = ((g[2] + R.k * R.r) / (g[0] + R.k)) * 100 + 2 * a;
   const p5 = (x) => Math.round((x * risk) / pip("XAUUSD") / 5) * 5;
@@ -584,7 +585,7 @@ async function cmdHistory(chatId, a) {
     const t = s.closedAt || s.time, day = myDay(t, { weekday: "long", day: "numeric", month: "short", year: "numeric" }), p = sigPips(s);
     if (day !== lastDay) rows.push(...(rows.length ? [""] : []), `🗓 <b>${day}</b>`);
     lastDay = day;
-    rows.push(`${isWin(s) ? "✅" : p < 0 ? "❌" : "➖"}${s.tps ? ` TP${s.tpHit || 0}` : ""} ${new Date(t + 8 * 3600000).toISOString().slice(11, 16)} ${s.dir > 0 ? "BUY" : "SELL"} ${esc(s.sym)} · ${esc(s.setup === "SNR" ? "SNR " + s.kind : s.setup === "REJ" ? "Rejection " + s.kind : s.setup === "BRK8" ? "8 AM Break" : s.setup === "KING" ? "Zone King" : s.setup === "QM" ? "QM Reversal" : s.setup === "SWP" ? "Liquidity Sweep" : s.setup === "CONT" ? "Continuation" : s.setup === "MOM" ? "Momentum " + s.kind : s.setup === "PAT" ? "Pattern " + s.kind : s.nine ? "9:59 AM" : s.kind)} <b>${p > 0 ? "+" : ""}${p}</b> pips`);
+    rows.push(`${isWin(s) ? "✅" : p < 0 ? "❌" : "➖"}${s.tps ? ` TP${s.tpHit || 0}` : ""} ${new Date(t + 8 * 3600000).toISOString().slice(11, 16)} ${s.dir > 0 ? "BUY" : "SELL"} ${esc(s.sym)} · ${esc(s.setup === "SNR" ? "SNR " + s.kind : s.setup === "REJ" ? "Rejection " + s.kind : s.setup === "BRK8" ? "8 AM Break" : s.setup === "KING" ? "Zone King" : s.setup === "QM" ? "QM Reversal" : s.setup === "SWP" ? "Liquidity Sweep" : s.setup === "DBD" ? dbdName(s.dir) : s.setup === "CONT" ? "Continuation" : s.setup === "MOM" ? "Momentum " + s.kind : s.setup === "PAT" ? "Pattern " + s.kind : s.nine ? "9:59 AM" : s.kind)} <b>${p > 0 ? "+" : ""}${p}</b> pips`);
   }
   return send(chatId, [
     "📊 <b>MEEGO AI · Signal history</b> (Malaysia time)",
@@ -2931,6 +2932,66 @@ async function swpScan(sym, G, all) {
   }
 }
 
+/* ---------- Drop Base Drop / Rally Base Rally (gold M30): the setup of the admin's TikTok video (admin, 29 Dec 2026) ---------- */
+// SELL (BUY mirrored: Rally Base Rally): price drops into a small sideways base (`min0`-`max0` M30 candles, high to low no more than `rng` x ATR), closes under it
+// and drops on by at least `out` x ATR = the sellers were strong there. The first time price comes back to the middle of the base, within `back` candles -> SELL at
+// market. SL `buf` x ATR behind the base, TP 1R / 2R / 3R, closed after 48 h. One signal per base, one running at a time.
+// Gold, 3 pips spread, filled at the touch, stop 30-300 pips: Jul 2019 - Dec 2026 60 trades TP1 58% +14.3R (before Oct 2022 10 -1.0R, Oct 2022 - Aug 2025 26 +9.7R,
+// after that 24 +5.7R); BUY did better (37 +13.6R) than SELL (23 +0.7R). With every stop size 136 trades 57% +37.3R, plus in all seven years 2020-2026, and 400 sets of random
+// entries with the same stops were never as good. This function with the bot's own trade management, every 5 minutes: Aug 2025 - Dec 2026 25 trades, 19 reached TP1, +11.2R.
+// About 1 or 2 a month. The video's own version (H1, any base) loses: 239 trades -17.7R; M15, M20, M45 and H1 lose with these rules too, so M30 only.
+// C = finished M30 candles, M = the M1 candles, price = now, at = the time. Returns the bases that price touched for the first time in the last `wait` minutes and is still at
+// (within `off` x ATR of the middle). reach = the bases closer than that many ATR, touched or not.
+const DBD = { min0: 4, max0: 12, rng: 1.3, pre: 8, into: 1, out: 1.5, back: 30, buf: 0.15, off: 0.35, min: 30, max: 300, life: 48, cool: 1, wait: 10 };
+function dbdSetups(C, M, price, at, reach = DBD.off) {
+  const n = C.length, out = [];
+  if (n < 60) return out;
+  const live = M.filter((x) => x.t >= C[n - 1].t + 1800000), ei = n - 1, P = { h: price, l: price };
+  for (const d of [1, -1]) {
+    const hi = (x) => (d < 0 ? x.h : -x.l), lo = (x) => (d < 0 ? x.l : -x.h), cl = (x) => (d < 0 ? x.c : -x.c); // read as a SELL: into the base from above, out below it
+    for (let k = 24, last = -1; k <= ei; k++) { // k = the first close below the base
+      const a = cqAtr(C, k - 1); let j = -1, top = -Infinity, low = Infinity, H = -Infinity, L = Infinity;
+      for (let i = k - 1; i >= Math.max(k - DBD.max0, last + 1); i--) {
+        H = Math.max(H, hi(C[i])); L = Math.min(L, lo(C[i]));
+        if (H - L > DBD.rng * a) break;
+        if (k - i >= DBD.min0) { j = i; top = H; low = L; }
+      }
+      if (j < DBD.pre || cl(C[k]) >= low) continue;
+      const body = C.slice(j, k).flatMap((x) => [x.o, x.c]), mid = (Math.max(...body) + Math.min(...body)) / 2, pre = C.slice(j - DBD.pre, j), ph = Math.max(...pre.map(hi)), pl = Math.min(...pre.map(lo));
+      const m = d < 0 ? mid : -mid, first = pre.findLastIndex((x) => hi(x) === ph) >= pre.findLastIndex((x) => lo(x) === pl) && ph - m >= DBD.into * a; // the first drop ends in the base
+      if (!first && m - pl < DBD.into * a) continue;
+      last = k - 1;
+      if (!first || ei - k + 1 >= DBD.back) continue;
+      let far = low, back = false; for (let i = k; i <= ei; i++) { if (i > k && hi(C[i]) >= m) back = true; far = Math.min(far, cl(C[i])); }
+      const hit = live.find((x) => hi(x) >= m);
+      if (back || low - far < DBD.out * a || (hit && at - hit.t > DBD.wait * 60000) || Math.abs(price - mid) > reach * a) continue; // came back before, no strong second drop, or price is not at the base
+      if (reach === DBD.off && !hit && hi(P) < m) continue; // not there yet
+      const edge = d < 0 ? top : -top;
+      out.push({ dir: d, entry: price, sl: edge - d * DBD.buf * a, key: "D" + C[j].t + d, zone: d < 0 ? [low, top] : [-top, -low], from: C[j].t, bt: C[k].t, n: k - j });
+    }
+  }
+  return out.reverse(); // the newest base first
+}
+const dbdName = (dir) => (dir < 0 ? "Drop Base Drop" : "Rally Base Rally");
+async function dbdScan(sym, G, all) {
+  const mine = all.filter((s) => s.setup === "DBD" && s.sym === sym && !s.test), C = G(30), M = G(1);
+  if (!C || !M || !M.length || mine.some((s) => s.status === "running")) return;
+  if (Date.now() - Math.max(0, ...mine.map((s) => s.closedAt || s.time)) < DBD.cool * 3600000) return;
+  const used = new Set(mine.map((s) => s.zkey)), d = digits(sym), p = pip(sym), r = (v) => Number(v.toFixed(d));
+  if (!dbdSetups(C, M, M[M.length - 1].c, Date.now(), 3).some((q) => !used.has(q.key))) return; // no base within 3 ATR: the live price is not needed
+  const live = await livePrice(sym).catch(() => null); // the entry is the touch itself, so the price of now counts, not the last finished candle
+  if (live === null) return;
+  for (const q of dbdSetups(C, M, live, Date.now())) {
+    const s = { dir: q.dir, entry: r(q.entry), sl: r(q.sl) }, rp = Math.abs(q.entry - q.sl) / p, zone = q.zone.map(r);
+    if (used.has(q.key) || (s.sl - s.entry) * s.dir >= 0 || rp < DBD.min || rp > DBD.max) continue;
+    await addSignal(all, { kind: "Intraday", sym, ...s, ...tpPlan(sym, s.dir, s.entry, s.sl, CQ_TP), ...rateSetup(G, s, "DBD", "Intraday", 30), zone, zkey: q.key, zf: q.from, bt: q.bt,
+      order: "instant", life: DBD.life, setup: "DBD", ...autoTag("Intraday"), auto: true,
+      note: `🤖 MEEGO AI · ${dbdName(s.dir)} M30 · ${q.n}-candle base ${zone[0].toFixed(d)} - ${zone[1].toFixed(d)}, first return`,
+      status: "running", time: Date.now(), src: srcNow(), closedAt: null });
+    return;
+  }
+}
+
 /* ---------- Zone map for the EA: the current S&D zones and SNR levels (gold), saved every scan ---------- */
 // S&D: STRONG zones only (admin, 2 Dec 2026): the Zone King rules (kingZones: small base, move away >= 3x ATR, BOS, never touched since)
 // on M15, H1 and H4, the 3 nearest on each side of price per timeframe.
@@ -3039,6 +3100,7 @@ async function autoScan() {
     if (snd && KING_ON) await kingScan(sym, sndG, all).catch((e) => console.error("Zone King failed", e));
     if (snd) for (const st of CONT_ON ? ["QM", "CONT"] : ["QM"]) await cqScan(sym, sndG, all, st).catch((e) => console.error(st + " failed", e));
     if (snd && /^XAU/.test(sym)) await swpScan(sym, sndG, all).catch((e) => console.error("liquidity sweep failed", e));
+    if (snd && /^XAU/.test(sym)) await dbdScan(sym, sndG, all).catch((e) => console.error("drop base drop failed", e));
     if (snd && /^XAU/.test(sym)) await patternScan(sndG, all).catch((e) => console.error("chart patterns failed", e));
     if (snd) await mapSave(sym, sndG).catch((e) => console.error("zone map failed", e));
   }
@@ -3987,9 +4049,10 @@ function chartStructure(c, dir) {
 }
 // The name of a zone inside its box, as close to the middle as the candles allow. line = { v, from }: a line through the box (the SL), the name goes above or
 // below it. mark = the signal arrow [x, y]. false = no room in the box
-function zoneName(g, candles, x0, zone, name, info, line = null, mark = null) {
+function zoneName(g, candles, x0, zone, name, info, line = null, mark = null, rows = [], off = []) {
   const { x, y, X2 } = g, t = Math.max(g.top, y(Math.max(...zone))), b = Math.min(g.bottom, y(Math.min(...zone))), c0 = (x0 + X2) / 2, wide = (s, k) => s.length * k * 0.7;
   const ly = line && g.inside(line.v) ? y(line.v) : null, bands = [[t, b], ...(ly !== null && ly > t && ly < b ? [[t, ly - 2], [ly + 2, b]].sort((p, q) => q[1] - q[0] - p[1] + p[0]) : [])], tries = [];
+  if (rows.length) { const cut = [t, ...rows.map((q) => q.y).concat(ly ?? []).filter((v) => v > t && v < b).sort((p, q) => p - q), b]; for (let i = 1; i < cut.length; i++) bands.push([cut[i - 1] + (i > 1 ? 2 : 0), cut[i] - (i < cut.length - 1 ? 2 : 0)]); }
   for (const size of [24, 20, 17]) for (const [p, q] of bands) if (q - p >= size + 24) tries.push({ mid: (p + q) / 2, size, two: true, up: size + 1, low: 20, w: Math.max(wide(name, size), wide(info, 13)) });
   for (const size of [16, 14]) for (const [p, q] of bands) if (q - p >= size + 5) tries.push({ mid: (p + q) / 2, size, txt: name + " " + info, up: size / 2 + 1, low: size / 2 + 1, w: wide(name + " " + info, size) });
   for (const size of [18, 15, 13]) for (const [p, q] of bands) if (q - p >= size + 4) tries.push({ mid: (p + q) / 2, size, txt: name, up: size / 2 + 1, low: size / 2 + 1, w: wide(name, size) });
@@ -3998,7 +4061,7 @@ function zoneName(g, candles, x0, zone, name, info, line = null, mark = null) {
     for (let cx = x0 + o.w / 2 + 8; cx <= X2 - o.w / 2 - 38; cx += 5) spots.push(cx);
     const cx = spots.sort((p, q) => Math.abs(p - c0) - Math.abs(q - c0)).find((m) => {
       const l = m - o.w / 2 - 5, r = m + o.w / 2 + 5;
-      return !candles.some((c, i) => x(i) > l && x(i) < r && y(c.h) < low + 2 && y(c.l) > up - 2) && !(ly !== null && r > line.from && ly > up - 2 && ly < low + 2) && !(mark && mark[0] > l - 10 && mark[0] < r + 10 && mark[1] > up - 14 && mark[1] < low + 14);
+      return !candles.some((c, i) => x(i) > l && x(i) < r && y(c.h) < low + 2 && y(c.l) > up - 2) && !(ly !== null && r > line.from && ly > up - 2 && ly < low + 2) && !rows.some((q) => r > q.from && q.y > up - 2 && q.y < low + 2) && !off.some((q) => l < q[2] && r > q[0] && up < q[3] && low > q[1]) && !(mark && mark[0] > l - 10 && mark[0] < r + 10 && mark[1] > up - 14 && mark[1] < low + 14);
     });
     if (cx === undefined) continue;
     const a = `${g.bold} text-anchor="middle"`;
@@ -4015,7 +4078,7 @@ function chartSvg(o) {
   if (zone) { // the box covers the whole base and runs on past the last candle, its name inside (admin, 25 Dec 2026)
     const i = zoneFrom ? Math.max(0, candles.findIndex((c) => c.t >= zoneFrom)) : 0, x0 = x(i) - step / 2, col = dir > 0 ? K.up : K.dn, name = `${dir > 0 ? "DEMAND" : "SUPPLY"} ZONE`, info = `${Math.min(...zone).toFixed(digits)} - ${Math.max(...zone).toFixed(digits)}${o.zq ? " · " + o.zq : ""}`;
     g.box(zone[0], zone[1], col, { from: x0, op: 0.3 });
-    if (!zoneName(g, candles, x0, zone, name, info, { v: sl, from: xs }, [x(last), dir > 0 ? y(kc.l) + 14 : y(kc.h) - 14])) { // too thin: just outside the box, right of the candles
+    if (!o.dbd && !zoneName(g, candles, x0, zone, name, info, { v: sl, from: xs }, [x(last), dir > 0 ? y(kc.l) + 14 : y(kc.h) - 14])) { // too thin: just outside the box, right of the candles
       const m = ((xs + X2) / 2).toFixed(1), v = dir > 0 ? y(Math.min(...zone)) + 20 : y(Math.max(...zone)) - 25, a = `${g.bold} ${g.halo} text-anchor="middle"`;
       g.front.push(g.text(m, v, 17, col, name, a) + g.text(m, v + 17, 13, col, info, a));
     }
@@ -4029,7 +4092,7 @@ function chartSvg(o) {
   const far = tps.filter(g.inside).sort((a, b) => (b - a) * dir)[0];
   g.box(entry, sl, K.dn, { from: xs, op: 0.16, edge: false });
   if (far !== undefined) g.box(entry, far, K.up, { from: xs, op: 0.13, edge: false });
-  const near0 = (q) => (q && q.to > shift ? { ...q, from: Math.max(0, q.from - shift), to: q.to - shift } : null), st0 = chartStructure(all, dir), st = { choch: near0(st0.choch), bos: near0(st0.bos) }, ch = o.mss || o.sweep ? null : st.choch, breaks = o.sweep ? [] : [ch, st.bos].filter(Boolean); // S&D charts already show their MSS
+  const near0 = (q) => (q && q.to > shift ? { ...q, from: Math.max(0, q.from - shift), to: q.to - shift } : null), st0 = chartStructure(all, dir), st = { choch: near0(st0.choch), bos: near0(st0.bos) }, ch = o.mss || o.sweep ? null : st.choch, breaks = o.sweep || o.dbd ? [] : [ch, st.bos].filter(Boolean); // S&D charts already show their MSS
   const fv = o.fvg ? { ...o.fvg, i: candles.findLastIndex((c) => c.t <= o.fvg.t) + 1 } : chartFvg(all, dir, entry, zone && zoneFrom ? all.findIndex((c) => c.t >= (o.zoneBase || zoneFrom)) : -1); // the signal's own FVG (its timeframe) first
   if (fv && !o.fvg) fv.i -= shift;
   if (snr) {
@@ -4063,32 +4126,48 @@ function chartSvg(o) {
     const [a, b] = spots.find(free) || spots[0];
     g.front.push(g.text(+a.toFixed(1), +b.toFixed(1), 14, col, t, `${g.bold} ${g.halo}`));
   };
+  const placer = (busy) => (t, col, ax, ay, tx, ty) => { // t: the name, wanted at (ax, ay), belongs to the point (tx, ty)
+    const half = t.length * 14 * 0.36 + 3, words = g.front.flatMap((f) => (f.match(/<text[^>]*>[^<]*</g) || []).map(textBox)).filter(Boolean), all = busy.concat(words); let best = null;
+    const lead = (cx, cy) => { const ex = Math.max(cx - half, Math.min(cx + half, tx)), ey = Math.abs(ty - cy) < 9 ? cy : cy + Math.sign(ty - cy) * 9, far = Math.hypot(tx - ex, ty - ey); return far > 22 ? Array.from({ length: 21 }, (_, i) => [ex + ((tx - ex) * i) / 20, ey + ((ty - ey) * i) / 20]) : []; }; // the thin line from the name to its point
+    for (let dy = -240; dy <= 240; dy += 6) for (let dx = -300; dx <= 300; dx += 10) {
+      const cx = ax + dx, cy = ay + dy, s = Math.hypot(dx, dy);
+      if ((best && s >= best.s) || cx - half < 16 || cx + half > xs - 4 || cy < g.top + 14 || cy > g.bottom - 14) continue;
+      if (!all.some((q) => cx - half < q[2] + 3 && cx + half > q[0] - 3 && cy - 9 < q[3] + 3 && cy + 9 > q[1] - 3) && !lead(cx, cy).some(([a, b]) => words.some((q) => a > q[0] - 2 && a < q[2] + 2 && b > q[1] - 1 && b < q[3] + 1))) best = { s, cx, cy };
+    }
+    const { cx, cy } = best || { cx: ax, cy: ay }, ln = lead(cx, cy);
+    if (ln.length) g.front.push(`<path d="M${ln[0].map((e) => e.toFixed(1)).join(" ")} L${tx} ${ty}" stroke="${col}" stroke-width="1.5" opacity="0.8"/>`);
+    busy.push(...ln.map(([a, b]) => [a - 2, b - 4, a + 2, b + 4]));
+    g.front.push(g.text(cx.toFixed(1), (cy + 5).toFixed(1), 14, col, t, `${g.bold} ${g.halo} text-anchor="middle"`));
+  };
   if (o.sweep && snr) { // Liquidity Sweep: the old 10-day high (low), the candle that took it, the broken low (high) and its retest. Every name goes to the nearest free spot
     const up = dir < 0, w = o.sweep, si = Math.max(0, g.at(w.t)), bi = Math.max(0, g.at(snr.bt)), ri = Math.max(0, g.at(snr.rt)), k0 = Math.max(0, g.at(snr.from)), GOLD = "#f5c542";
     const v = y(w.old), ky = y(snr.key), lx = x(Math.max(0, g.at(w.ot))), sx = x(si), sy = up ? y(candles[si].h) : y(candles[si].l), by = up ? y(candles[bi].l) : y(candles[bi].h), rx = x(ri), ry = up ? y(candles[ri].h) : y(candles[ri].l);
     g.line(w.old, GOLD, { width: 2, dash: "7 5", from: Math.min(lx, sx - 40), to: sx, tag: false });
     for (const [a, b, c] of [[sx, sy, GOLD], [rx, ry, "#ffffff"]]) g.front.push(`<circle cx="${a}" cy="${b}" r="10" fill="none" stroke="${c}" stroke-width="2"/>`);
     const busy = candles.map((c, i) => [x(i) - step / 2, y(c.h), x(i) + step / 2, y(c.l)]).concat([[Math.min(lx, sx - 40), v - 2, sx, v + 2], [x(k0), ky - 2, xs, ky + 2], [sx - 11, sy - 11, sx + 11, sy + 11], [rx - 11, ry - 11, rx + 11, ry + 11], [x(last) - 11, ry - 30, xs, ry + 30]]);
-    const put = (t, col, ax, ay, tx, ty) => { // t: the name, wanted at (ax, ay), belongs to the point (tx, ty)
-      const half = t.length * 14 * 0.36 + 3, words = g.front.flatMap((f) => (f.match(/<text[^>]*>[^<]*</g) || []).map(textBox)).filter(Boolean), all = busy.concat(words); let best = null;
-      const lead = (cx, cy) => { const ex = Math.max(cx - half, Math.min(cx + half, tx)), ey = Math.abs(ty - cy) < 9 ? cy : cy + Math.sign(ty - cy) * 9, far = Math.hypot(tx - ex, ty - ey); return far > 22 ? Array.from({ length: 21 }, (_, i) => [ex + ((tx - ex) * i) / 20, ey + ((ty - ey) * i) / 20]) : []; }; // the thin line from the name to its point
-      for (let dy = -240; dy <= 240; dy += 6) for (let dx = -300; dx <= 300; dx += 10) {
-        const cx = ax + dx, cy = ay + dy, s = Math.hypot(dx, dy);
-        if ((best && s >= best.s) || cx - half < 16 || cx + half > xs - 4 || cy < g.top + 14 || cy > g.bottom - 14) continue;
-        if (!all.some((q) => cx - half < q[2] + 3 && cx + half > q[0] - 3 && cy - 9 < q[3] + 3 && cy + 9 > q[1] - 3) && !lead(cx, cy).some(([a, b]) => words.some((q) => a > q[0] - 2 && a < q[2] + 2 && b > q[1] - 1 && b < q[3] + 1))) best = { s, cx, cy };
-      }
-      const { cx, cy } = best || { cx: ax, cy: ay }, ln = lead(cx, cy);
-      if (ln.length) g.front.push(`<path d="M${ln[0].map((e) => e.toFixed(1)).join(" ")} L${tx} ${ty}" stroke="${col}" stroke-width="1.5" opacity="0.8"/>`);
-      busy.push(...ln.map(([a, b]) => [a - 2, b - 4, a + 2, b + 4]));
-      g.front.push(g.text(cx.toFixed(1), (cy + 5).toFixed(1), 14, col, t, `${g.bold} ${g.halo} text-anchor="middle"`));
-    }, q = up ? -1 : 1;
+    const put = placer(busy), q = up ? -1 : 1;
     put("LIQUIDITY SWEEP", GOLD, sx, sy + q * 24, sx, sy + q * 11);
     put("RETEST", "#ffffff", rx - 46, ry + q * 22, rx, ry + q * 11);
     put(`10-DAY ${up ? "HIGH" : "LOW"} ${w.old.toFixed(digits)}`, GOLD, Math.min(lx, sx - 40) - 40, v + q * 14, Math.min(lx, sx - 40), v);
     put(`${up ? "SBR" : "RBS"} ${snr.key.toFixed(digits)}`, up ? K.red : K.blue, (x(bi) + xs) / 2, ky + q * 15, (x(bi) + xs) / 2, ky);
     put("BREAKOUT", GOLD, x(bi), by - q * 24, x(bi), by - q * 3);
   }
-  if (fv && fv.i > 0) {
+  if (o.dbd && zone) { // Drop Base Drop / Rally Base Rally: the move into the base and the move out of it, the base itself is the zone box
+    const up = dir < 0, bi = Math.max(0, g.at(o.dbd.from)), ki = Math.max(bi + 1, g.at(o.dbd.bt)), GOLD = "#f5c542", hi = (c) => (up ? c.h : -c.l), lo = (c) => (up ? c.l : -c.h);
+    let p0 = Math.max(0, bi - 8), p1 = ki; for (let i = p0; i < bi; i++) if (hi(candles[i]) >= hi(candles[p0])) p0 = i;
+    for (let i = ki; i < n; i++) if (lo(candles[i]) < lo(candles[p1])) p1 = i;
+    const m = y((zone[0] + zone[1]) / 2), e = (c, top) => y(top === up ? c.h : c.l), legs = [[x(p0), e(candles[p0], true), x(bi), m], [x(ki) - step / 2, m, x(p1), e(candles[p1], false)]], busy = candles.map((c, i) => [x(i) - step / 2, y(c.h), x(i) + step / 2, y(c.l)]).concat([[x(bi) - step / 2, y(Math.max(...zone)), xs, y(Math.min(...zone))]]);
+    for (const [a, b, c, d] of legs) { const L = Math.hypot(c - a, d - b) || 1, ux = (c - a) / L, uy = (d - b) / L; g.front.push(`<path d="M${a.toFixed(1)} ${b.toFixed(1)} L${c.toFixed(1)} ${d.toFixed(1)} M${(c - 12 * ux - 6 * uy).toFixed(1)} ${(d - 12 * uy + 6 * ux).toFixed(1)} L${c.toFixed(1)} ${d.toFixed(1)} L${(c - 12 * ux + 6 * uy).toFixed(1)} ${(d - 12 * uy - 6 * ux).toFixed(1)}" fill="none" stroke="${GOLD}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>`); for (let k = 0; k <= 20; k++) busy.push([a + ((c - a) * k) / 20 - 3, b + ((d - b) * k) / 20 - 5, a + ((c - a) * k) / 20 + 3, b + ((d - b) * k) / 20 + 5]); }
+    const put = placer(busy), w = up ? "DROP" : "RALLY", bx = (x(bi) + x(ki - 1)) / 2, ye = y(entry);
+    const name = `${up ? "SUPPLY" : "DEMAND"} ZONE`, info = `${Math.min(...zone).toFixed(digits)} - ${Math.max(...zone).toFixed(digits)}`;
+    if (!zoneName(g, candles, x(bi) - step / 2, zone, name, info, { v: sl, from: xs }, [x(last), up ? y(kc.h) - 14 : y(kc.l) + 14], [entry, ...tps].filter(g.inside).map((v) => ({ y: y(v), from: xs })), busy.filter((q, i) => i !== n).concat([[X2 - 130, ye - 22, X2, ye + 22]]))) { // no room: outside, past the SL
+      const v = up ? y(sl) - 27 : y(sl) + 22, m = ((xs + X2) / 2).toFixed(1), a = `${g.bold} ${g.halo} text-anchor="middle"`, col = up ? K.dn : K.up;
+      g.front.push(g.text(m, v, 17, col, name, a) + g.text(m, v + 17, 13, col, info, a));
+    }
+    put("BASE", "#ffffff", bx, up ? y(Math.max(...zone)) - 14 : y(Math.min(...zone)) + 14, bx, up ? y(Math.max(...zone)) : y(Math.min(...zone)));
+    legs.forEach(([a, b, c, d], k) => put(`${w} ${k + 1}`, GOLD, (a + c) / 2 + (k ? -34 : 34), (b + d) / 2, (a + c) / 2, (b + d) / 2));
+  }
+  if (fv && fv.i > 0 && !o.dbd) { // a gap inside the base would only cover the zone
     const a = x(fv.i - 1), t = y(fv.hi), b = y(fv.lo);
     g.box(fv.lo, fv.hi, "#b388ff", { from: a, to: xs, op: 0.28 });
     label("FVG", "#c9a6ff", [[a - 40, (t + b) / 2 + 5], [a + 4, b + 18], [a + 4, t - 7], [a - 40, b + 18], [a - 40, t - 7]]);
@@ -4117,18 +4196,18 @@ function resvgFonts() {
   return resvgReady;
 }
 async function signalChart(s) {
-  const mom = s.setup === "MOM", swp = s.setup === "SWP" && s.sweep, tf = s.kind === "Swing" || mom || swp ? "1h" : "15min", h4 = s.setup === "STR" || (mom && s.kind === "Swing"), min = h4 ? 240 : tf === "1h" ? 60 : 15, raw = (await candles(s.sym, tf)).filter((x) => x.t <= s.time);
-  const list = (h4 ? (isFx(s.sym) ? fxH4(raw) : groupShift(raw, 240, mom ? 0 : 2 * 3600000)) : raw).slice(-CHART_N);
+  const mom = s.setup === "MOM", swp = s.setup === "SWP" && s.sweep, dbd = s.setup === "DBD" && s.bt ? { from: s.zf, bt: s.bt } : null, tf = s.kind === "Swing" || mom || swp ? "1h" : "15min", h4 = s.setup === "STR" || (mom && s.kind === "Swing"), min = h4 ? 240 : tf === "1h" ? 60 : dbd ? 30 : 15, raw = (await candles(s.sym, tf)).filter((x) => x.t <= s.time);
+  const list = (h4 ? (isFx(s.sym) ? fxH4(raw) : groupShift(raw, 240, mom ? 0 : 2 * 3600000)) : dbd ? group(raw, 30) : raw).slice(-CHART_N);
   if (list.length < 20) return null;
   const word = s.dir > 0 ? "BUY" : "SELL", my = new Date(s.time + 8 * 3600000), zt = Number((String(s.zkey || "").match(/^Z(\d{13})/) || [])[1] || 0);
   const why = String(s.note || "").replace(/^🤖 MEEGO AI · /, "").replace(/^(Demand|Supply) zone \S+ [\d.]+ - [\d.]+ · /, "");
-  const label = s.test ? "EA TEST" : mom ? "MOMENTUM" : h4 ? "STRONG SWING" : s.setup === "SNR" ? "SNR " + s.kind.toUpperCase() : s.setup === "REJ" ? "REJECTION " + s.kind.toUpperCase() : s.setup === "BRK8" ? "8 AM BREAK" : s.setup === "KING" ? "ZONE KING" : s.setup === "QM" ? "QM REVERSAL" : s.setup === "SWP" ? "LIQUIDITY SWEEP" : s.setup === "CONT" ? "CONTINUATION" : s.setup === "PAT" ? String(s.pattern || "PATTERN") : s.nine ? "9:59 AM SETUP" : s.news === "pre" ? "NEWS" : s.news === "recovery" ? "RECOVERY" : s.news === "ai" ? "AI NEWS" : s.news === "after" ? "NEWS BREAKOUT" : (s.zq ? "S&D " : "") + s.kind.toUpperCase();
+  const label = s.test ? "EA TEST" : mom ? "MOMENTUM" : h4 ? "STRONG SWING" : s.setup === "SNR" ? "SNR " + s.kind.toUpperCase() : s.setup === "REJ" ? "REJECTION " + s.kind.toUpperCase() : s.setup === "BRK8" ? "8 AM BREAK" : s.setup === "KING" ? "ZONE KING" : s.setup === "QM" ? "QM REVERSAL" : s.setup === "SWP" ? "LIQUIDITY SWEEP" : s.setup === "DBD" ? dbdName(s.dir).toUpperCase() : s.setup === "CONT" ? "CONTINUATION" : s.setup === "PAT" ? String(s.pattern || "PATTERN") : s.nine ? "9:59 AM SETUP" : s.news === "pre" ? "NEWS" : s.news === "recovery" ? "RECOVERY" : s.news === "ai" ? "AI NEWS" : s.news === "after" ? "NEWS BREAKOUT" : (s.zq ? "S&D " : "") + s.kind.toUpperCase();
   // S&D: show the zone from close by, 25 candles before its base
-  const zf = Number(s.zf) || zt, zi = s.zq && zf ? list.findIndex((x) => x.t >= zf) : -1, show = zi > 0 ? Math.min(list.length, Math.max(60, list.length - zi + 25)) : swp ? 80 : 0;
+  const zf = Number(s.zf) || zt, zi = (s.zq || dbd) && zf ? list.findIndex((x) => x.t >= zf) : -1, show = zi > 0 ? Math.min(list.length, Math.max(60, list.length - zi + 25)) : swp ? 80 : 0;
   const opts = {
     show, zoneBase: zt, candles: list, dir: s.dir, entry: s.entry, sl: s.sl0 ?? s.sl, tps: s.tps || [s.tp], zone: h4 ? s.dz ?? null : Array.isArray(s.zone) && s.setup !== "SNR" && s.setup !== "REJ" ? s.zone : null, zoneFrom: zf, tf: min, digits: digits(s.sym), zq: s.zq, mss: s.mss, fvg: s.fvg,
-    snr: ((s.setup === "SNR" || s.setup === "REJ") && Array.isArray(s.zone)) || ((s.setup === "CONT" || swp) && s.bt && s.level) ? { key: s.level ?? (s.zone[0] + s.zone[1]) / 2, va: s.va, zone: s.zone, bt: s.bt, rt: s.rt, from: s.lvFrom, rej: s.setup === "REJ" } : null, sweep: swp || null,
-    title: `${label} ${word} ${s.sym}`, sub: `${h4 ? "H4" : min === 60 ? "H1" : "M15"} · ${my.toISOString().slice(0, 10).split("-").reverse().join("/")} ${my.toISOString().slice(11, 16)} MYT${why ? " · " + why.slice(0, 90) : ""}`,
+    snr: ((s.setup === "SNR" || s.setup === "REJ") && Array.isArray(s.zone)) || ((s.setup === "CONT" || swp) && s.bt && s.level) ? { key: s.level ?? (s.zone[0] + s.zone[1]) / 2, va: s.va, zone: s.zone, bt: s.bt, rt: s.rt, from: s.lvFrom, rej: s.setup === "REJ" } : null, sweep: swp || null, dbd,
+    title: `${label} ${word} ${s.sym}`, sub: `${h4 ? "H4" : min === 60 ? "H1" : min === 30 ? "M30" : "M15"} · ${my.toISOString().slice(0, 10).split("-").reverse().join("/")} ${my.toISOString().slice(11, 16)} MYT${why ? " · " + why.slice(0, 90) : ""}`,
   };
   const svg = chartSvg(opts);
   const fontBuffers = await resvgFonts();
@@ -4680,7 +4759,7 @@ async function audience(kind, trial = false) {
 async function broadcast(chats, text) {
   for (const c of chats) { await send(c, text); await new Promise((r) => setTimeout(r, 60)); }
 }
-const setupOf = (s) => s.setup === "MOM" ? "MOMENTUM" : s.setup === "STR" ? "STRONG SWING" : s.setup === "SNR" ? "SNR BREAKOUT" : s.setup === "REJ" ? "SNR REJECTION" : s.setup === "QM" ? "QM REVERSAL" : s.setup === "SWP" ? "LIQUIDITY SWEEP" : s.setup === "CONT" ? "CONTINUATION" : s.setup === "PAT" ? "CHART PATTERN"
+const setupOf = (s) => s.setup === "MOM" ? "MOMENTUM" : s.setup === "STR" ? "STRONG SWING" : s.setup === "SNR" ? "SNR BREAKOUT" : s.setup === "REJ" ? "SNR REJECTION" : s.setup === "QM" ? "QM REVERSAL" : s.setup === "SWP" ? "LIQUIDITY SWEEP" : s.setup === "DBD" ? dbdName(s.dir).toUpperCase() : s.setup === "CONT" ? "CONTINUATION" : s.setup === "PAT" ? "CHART PATTERN"
   : s.setup === "BRK8" ? "8 AM BREAK" : s.setup === "KING" ? "ZONE KING" : s.nine ? "9:59 AM" : s.news === "ai" ? "AI NEWS" : s.news ? "NEWS" : /^Z\d/.test(String(s.zkey || "")) ? "S&amp;D" : "";
 async function onDbEvent(ev) {
   if (ev.event === "signals") {
@@ -4999,7 +5078,7 @@ MT5 EA (button 🤖 MT5 EA sends the file and the member's own key)
 - Key leaked: send /ea reset for a new one.
 
 TRADING WORDS
-Supply zone = price fell hard from there, sellers may be waiting; demand zone = the opposite. SNR = support and resistance. BOS = break of structure, price closes past the last swing. MSS / CHoCH = the first sign that the short-term direction changes. FVG = a gap left by a fast move. RBS / SBR = broken resistance becomes support / broken support becomes resistance. Liquidity = stops resting above highs or below lows. Liquidity Sweep (a gold Intraday signal on H1, about 1 a month) = price takes the highest high or lowest low of the last 10 trading days, turns back inside, breaks the small swing under or over it, and the entry is the retest of that swing. Retest = price comes back to a broken level. QM = Quasimodo reversal. Explain chart patterns (double top, head and shoulders, triangle, wedge, flag) when asked.`;
+Supply zone = price fell hard from there, sellers may be waiting; demand zone = the opposite. SNR = support and resistance. BOS = break of structure, price closes past the last swing. MSS / CHoCH = the first sign that the short-term direction changes. FVG = a gap left by a fast move. RBS / SBR = broken resistance becomes support / broken support becomes resistance. Liquidity = stops resting above highs or below lows. Liquidity Sweep (a gold Intraday signal on H1, about 1 a month) = price takes the highest high or lowest low of the last 10 trading days, turns back inside, breaks the small swing under or over it, and the entry is the retest of that swing. Drop Base Drop (SELL) and Rally Base Rally (BUY), a gold Intraday signal on M30, 1 or 2 a month = price drops, moves sideways in a small base, then drops again with strength; the entry is the first return to that base (Rally Base Rally is the same upwards). Retest = price comes back to a broken level. QM = Quasimodo reversal. Explain chart patterns (double top, head and shoulders, triangle, wedge, flag) when asked.`;
 // Markdown bold only, everything else escaped, so Telegram never rejects the message
 function chatHtml(t) {
   return esc(String(t).replace(/^#+\s*/gm, "").replace(/```\w*\n?/g, "").trim().slice(0, 3500)).replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>").replace(/^\* /gm, "• ").replace(/^- /gm, "• ");
