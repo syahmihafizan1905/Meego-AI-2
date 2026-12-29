@@ -20,7 +20,9 @@ const TIERS = ["Basic", "Pro", "Ultimate"];
 const today = () => new Date().toISOString().slice(0, 10);
 const addDays = (date, n) => { const d = new Date(date + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 const esc = (s) => String(s ?? "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
-// Members can't forward, save, copy or screenshot what the bot sends them (admin, 29 Dec 2026: "supaya customer aku tk dpt ss atau foward chat dari bot aku").
+// Members can't forward, save or copy what the bot sends them (admin, 29 Dec 2026: "supaya customer aku tk dpt ss atau foward chat dari bot aku").
+// Screenshots: the Telegram apps block them only on a picture opened full screen. In the chat itself they block them only when the whole chat is protected,
+// and a private chat with a bot can't be (Android ChatActivity.isPeerNoForwards, iOS ChatControllerNode isSecret); a channel or group can.
 // Not for the admins, and not for what a member has to save or copy: the payment QR and account, the EA file and its key, the MEEGO ID (OPEN).
 // ⚙️ Settings has a switch (app_settings protect_content). When the database can't be read, everything is protected.
 const OPEN = { protect_content: false };
@@ -5208,7 +5210,7 @@ THE SERVICE
 - Signal messages: Entry, entry zone, TP1, TP2, TP3 and SL. At TP1: close half, secure the profit and set breakeven. The bot then says which: HOLD (SL to entry, momentum is still good, aim for TP2/TP3) or PROTECT (SL to entry +10 pips, momentum is weak), so the rest should close around break-even at worst; after TP2 it goes to TP1. The pips in History are counted with 1/3 closed at each TP, so a member who closes half at TP1 can get a slightly different result. "Running pips" is the profit now, "Floating pips" a loss now.
 - Labels on some signals: AI Confidence = how often similar setups reached TP1 in past data, not a promise. Quality Setup A+ (best) to D comes from the same past data. Expected Move = how far similar trades usually went before the SL. Zone strength STRONGEST / STRONG / WEAK is about the zone only. ⭐ TOP SETUP = Quality A or A+ and AI Confidence 50% or more (Swing: Quality A or A+). In past data these did better than the rest, but about half of them still did not reach TP1, so it is not a promise. Signals without it are normal signals; news, crypto and forex signals have no rating, so they never show it.
 - Plans: Basic, Pro and Ultimate have the SAME access; only the number of days and the price differ, see PRICES. Days left are kept when a member renews or changes plan. Renew: 👤 My plan > Renew > choose a plan > choose the payment method; the bot sends that QR and account number; pay the exact amount, send the receipt here, the admin approves. Never give a bank account number yourself.
-- Messages from the bot are protected: members can't forward, copy, save or screenshot them (Telegram's content protection, so signals stay with members). To enter a trade, type the prices into MT5 yourself or use the EA. Not protected: the payment QR and account number, the EA file and key, and the MEEGO ID.
+- Messages from the bot are protected: members can't forward, copy or save them (Telegram's content protection, so signals stay with members). Please don't share screenshots of them either. To enter a trade, type the prices into MT5 yourself or use the EA. Not protected: the payment QR and account number, the EA file and key, and the MEEGO ID.
 
 MT5 EA (button 🤖 MT5 EA sends the file and the member's own key)
 1. Save the file. MT5: File > Open Data Folder > MQL5 > Experts, put it there. Navigator: right-click Expert Advisors > Refresh.
@@ -5283,7 +5285,7 @@ const SWITCHES = {
   autoscan: { name: "🤖 Auto setups", key: "auto_scan", on: (c) => c.auto_scan !== "off" },
   pattern: { name: "📐 Chart patterns", key: "patterns", on: (c) => c.patterns !== "off" },
   session: { name: "🕘 Session reminder", key: "session_alert", on: (c) => c.session_alert !== "off" },
-  protect: { name: "🔒 Block forward / screenshot", key: "protect_content", on: (c) => c.protect_content !== "off" },
+  protect: { name: "🔒 Block forward / copy", key: "protect_content", on: (c) => c.protect_content !== "off" },
   data: { name: "📡 Broker data", key: "", on: (c) => c.data_source === "broker" },
 };
 const SET_BACK = [{ text: "⬅️ Settings", callback_data: "set|home" }];
