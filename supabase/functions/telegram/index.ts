@@ -20,7 +20,23 @@ const TIERS = ["Basic", "Pro", "Ultimate"];
 const today = () => new Date().toISOString().slice(0, 10);
 const addDays = (date, n) => { const d = new Date(date + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 const esc = (s) => String(s ?? "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+// Members can't forward, save, copy or screenshot what the bot sends them (admin, 29 Dec 2026: "supaya customer aku tk dpt ss atau foward chat dari bot aku").
+// Not for the admins, and not for what a member has to save or copy: the payment QR and account, the EA file and its key, the MEEGO ID (OPEN).
+// ⚙️ Settings has a switch (app_settings protect_content). When the database can't be read, everything is protected.
+const OPEN = { protect_content: false };
+let SAFE = { at: 0, on: true, ids: [] };
+async function guarded(chatId) {
+  if (Date.now() - SAFE.at > 60000) {
+    try {
+      const [u, c] = await Promise.all([db.from("telegram_users").select("chat_id").eq("is_admin", true), db.from("app_settings").select("value").eq("key", "protect_content").maybeSingle()]);
+      if (u.data && !u.error && !c.error) SAFE = { at: Date.now(), on: c.data?.value !== "off", ids: u.data.map((r) => String(r.chat_id)) };
+    } catch (e) { console.error("protect check failed", e); }
+  }
+  return SAFE.on && !SAFE.ids.includes(String(chatId));
+}
+const guardForm = async (fd, chatId) => { if (await guarded(chatId)) fd.append("protect_content", "true"); };
 async function tg(method, body) {
+  if (/^(send(?!ChatAction)|copyMessage|forwardMessage)/.test(method) && body.protect_content === undefined && await guarded(body.chat_id)) body = { ...body, protect_content: true };
   const r = await fetch(`https://api.telegram.org/bot${TOKEN}/${method}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   return await r.json().catch(() => ({ ok: false }));
 }
@@ -262,6 +278,7 @@ async function sendVideo(chatId, name, caption, extra = {}) {
   fd.append("caption", caption);
   fd.append("parse_mode", "HTML");
   for (const [k, v] of Object.entries(extra)) fd.append(k, typeof v === "string" ? v : JSON.stringify(v));
+  await guardForm(fd, chatId);
   fd.append("animation", new File([await res.blob()], `meego-${name}.mp4`, { type: "video/mp4" }));
   const r = await (await fetch(`https://api.telegram.org/bot${TOKEN}/sendAnimation`, { method: "POST", body: fd })).json().catch(() => ({ ok: false }));
   const fid = r.result?.animation?.file_id ?? r.result?.document?.file_id ?? r.result?.video?.file_id;
@@ -315,7 +332,7 @@ ${f}`, parse_mode: "HTML" });
 }
 async function cmdSignal(chatId, a, kind) {
   if (!canSee(a, kind)) {
-    return send(chatId, noPlan(a));
+    return send(chatId, noPlan(a), OPEN);
   }
   const [list] = await Promise.all([
     signalsOf(kind).then((l) => l.filter((s) => s.status === "running" && canSeeSignal(a, s)).sort((x, y) => y.time - x.time)),
@@ -425,7 +442,7 @@ async function newsWeek(maxAgeMin = 180) {
 }
 const NH_BTN = { reply_markup: { inline_keyboard: [[{ text: "🔎 Past news: why BUY / SELL", callback_data: "nh|home" }]] } };
 async function cmdNews(chatId, a) {
-  if (!a.admin && !a.tier) return send(chatId, noPlan(a));
+  if (!a.admin && !a.tier) return send(chatId, noPlan(a), OPEN);
   let list;
   try { list = await newsWeek(); } catch (_) { return send(chatId, "📰 The news calendar is not available right now. Please try again in a few minutes."); }
   const my = (t) => new Date(t + 8 * 3600000);
@@ -576,7 +593,7 @@ function btcStats(list) {
   });
 }
 async function cmdHistory(chatId, a) {
-  if (!a.admin && !a.tier) return send(chatId, noPlan(a));
+  if (!a.admin && !a.tier) return send(chatId, noPlan(a), OPEN);
   const kinds = (canSee(a, "Swing") ? ["Swing", "Intraday", "Scalping"] : ["Intraday", "Scalping"]);
   const all = [];
   await Promise.all([
@@ -608,7 +625,7 @@ async function cmdHistory(chatId, a) {
 async function cmdPlan(chatId, a) {
   if (a.admin) return send(chatId, `👤 Role: <b>ADMIN</b>\nMEEGO ID: <code>${chatId}</code>\n\nSend /admin for the admin commands.`);
   if (!a.rawTier) return showPlans(chatId);
-  return send(chatId, `👤 Plan: <b>${esc(a.rawTier)}</b>${a.end ? `\nEnds: <b>${esc(a.end)}</b>` : ""}\nMEEGO ID: <code>${chatId}</code>${a.tier ? "" : "\n\n⚠️ This plan has ended."}`, { reply_markup: { inline_keyboard: [[{ text: "💳 Renew / upgrade", callback_data: "plans" }]] } });
+  return send(chatId, `👤 Plan: <b>${esc(a.rawTier)}</b>${a.end ? `\nEnds: <b>${esc(a.end)}</b>` : ""}\nMEEGO ID: <code>${chatId}</code>${a.tier ? "" : "\n\n⚠️ This plan has ended."}`, { ...OPEN, reply_markup: { inline_keyboard: [[{ text: "💳 Renew / upgrade", callback_data: "plans" }]] } });
 }
 function ema(arr, n) { const k = 2 / (n + 1); let e = arr[0]; return arr.map((v, i) => (e = i ? v * k + e * (1 - k) : v)); }
 function trend(closes) {
@@ -799,7 +816,7 @@ async function pairDirection(p) {
   return { p, tf, bias, price: last ? last.c : null };
 }
 async function cmdDirection(chatId, a) {
-  if (!a.admin && !a.tier) return send(chatId, noPlan(a));
+  if (!a.admin && !a.tier) return send(chatId, noPlan(a), OPEN);
   const video = playVideo(chatId, "direction", "🧭 <b>MEEGO AI</b> · reading today's direction…", "✅ <b>MEEGO AI</b> · direction ready");
   const rows = await Promise.all(["XAUUSD", ...BTC.syms, ...FXM.syms].map((p) => pairDirection(p).catch(() => ({ p, tf: {}, bias: null, price: null })))); // ETHUSD and the 3 forex pairs: admin, 26 Dec 2026
   await video;
@@ -3221,7 +3238,7 @@ function scanZone(r, dir, sym) {
   return `Entry zone: <code>${px(lo, sym)}</code> – <code>${px(hi, sym)}</code>`;
 }
 async function scanPhoto(chatId, a, msg) {
-  if (!a.admin && !a.tier) return send(chatId, noPlan(a));
+  if (!a.admin && !a.tier) return send(chatId, noPlan(a), OPEN);
   if (!a.admin) {
     const { data: use } = await db.from("tg_ai_usage").select("count").eq("chat_id", chatId).eq("day", today()).maybeSingle();
     if ((use?.count ?? 0) >= DAILY_LIMIT) return send(chatId, `You've used today's ${DAILY_LIMIT} AI scans. Try again tomorrow.`);
@@ -3343,10 +3360,10 @@ async function sendPayInfo(chatId, a, tier, b, payId, many) {
     "2. Send the <b>receipt screenshot</b> (or PDF) here.",
     "3. MEEGO AI checks it, then the admin turns on your plan.",
   ].join("\n");
-  const extra = payId ? { reply_markup: { inline_keyboard: [...(many ? [[{ text: "🔄 Other payment method", callback_data: `pm|${payId}` }]] : []), [{ text: "✖ Cancel", callback_data: `pc|${payId}` }]] } } : {};
+  const extra = payId ? { ...OPEN, reply_markup: { inline_keyboard: [...(many ? [[{ text: "🔄 Other payment method", callback_data: `pm|${payId}` }]] : []), [{ text: "✖ Cancel", callback_data: `pc|${payId}` }]] } } : OPEN; // the QR is saved for the bank app, the account number copied
   if (qr) {
     const fits = text.replace(/<[^>]+>/g, "").length <= 1000; // Telegram's caption limit is 1024
-    const r = await tg("sendPhoto", { chat_id: chatId, photo: qr, ...(fits ? { caption: text, parse_mode: "HTML", ...extra } : {}) });
+    const r = await tg("sendPhoto", { chat_id: chatId, photo: qr, ...OPEN, ...(fits ? { caption: text, parse_mode: "HTML", ...extra } : {}) });
     if (r.ok && fits) return r;
     if (!r.ok) console.error("QR not sent", r.description);
     if (!r.ok) return send(chatId, text.replace("📲 <b>Scan the QR</b> above, or transfer to:", "Transfer to:"), extra);
@@ -3709,7 +3726,7 @@ async function eaFeed(key, q) {
   }
   return txt([`OK|${Date.now()}|${a.admin ? "ADMIN" : a.tier}`, ...lines, ...extra].join("\n"));
 }
-async function sendFile(chatId, name, content, caption) {
+async function sendFile(chatId, name, content, caption) { // the EA file: never protected, it has to be saved
   const fd = new FormData();
   fd.append("chat_id", String(chatId));
   if (caption) { fd.append("caption", caption); fd.append("parse_mode", "HTML"); }
@@ -3753,7 +3770,7 @@ async function cmdEA(chatId, a, text) {
     "",
     "⚠️ Test on a <b>DEMO</b> account first. Use a <b>hedging</b> account (3 TPs = 3 positions).",
     "New key: <code>/ea reset</code> (the old key stops working).",
-  ].join("\n"), kb(a));
+  ].join("\n"), { ...OPEN, ...kb(a) });
   const bin = (a.admin ? await eaFile("admin/MEEGO_AI_EA.ex5").catch(() => null) : null) ?? (await eaFile("MEEGO_AI_EA.ex5").catch(() => null));
   if (!bin) return send(chatId, "Couldn't attach the EA file right now. Try /ea again in a minute.");
   await sendFile(chatId, "MEEGO_AI_EA.ex5", bin, "📎 <b>MEEGO_AI_EA.ex5</b> · put it in MQL5 → Experts");
@@ -3877,7 +3894,7 @@ async function activeMembers() {
   return (data ?? []).filter((u) => u.is_admin || planOf(u).tier);
 }
 async function cmdAdmin(chatId, a, text) {
-  if (!a.admin) return send(chatId, privateNote(a));
+  if (!a.admin) return send(chatId, privateNote(a), OPEN);
   const parts = text.trim().split(/\s+/);
   const cmd = parts[0].toLowerCase().replace(/@.*/, "");
   if (cmd === "/setbank" || cmd === "/addbank") {
@@ -4341,6 +4358,7 @@ async function sendChart(chats, s) {
     else {
       const fd = new FormData();
       fd.append("chat_id", String(c)); fd.append("caption", caption); fd.append("parse_mode", "HTML");
+      await guardForm(fd, c);
       fd.append("photo", new Blob([png], { type: "image/png" }), "signal.png");
       const r = await (await fetch(`https://api.telegram.org/bot${TOKEN}/sendPhoto`, { method: "POST", body: fd })).json().catch(() => ({}));
       fileId = r.result?.photo?.at(-1)?.file_id ?? null;
@@ -4470,6 +4488,7 @@ async function sendMap(chatId, a, kind) {
   const png = new Resvg(svg, { font: { fontBuffers, defaultFontFamily: "DejaVu Sans", loadSystemFonts: false }, fitTo: { mode: "width", value: 1280 } }).render().asPng();
   const fd = new FormData();
   fd.append("chat_id", String(chatId)); fd.append("caption", `🗺 ${kind} zone mapping`);
+  await guardForm(fd, chatId);
   fd.append("photo", new Blob([png], { type: "image/png" }), "map.png");
   await fetch(`https://api.telegram.org/bot${TOKEN}/sendPhoto`, { method: "POST", body: fd }).catch(() => null);
 }
@@ -4827,6 +4846,7 @@ async function sendPattern(chats, c, q, tf, G, sent) {
   for (const id of chats) {
     const fd = new FormData();
     fd.append("chat_id", String(id)); fd.append("caption", caption); fd.append("parse_mode", "HTML");
+    await guardForm(fd, id);
     fd.append("photo", new Blob([png], { type: "image/png" }), "pattern.png");
     const r = await (await fetch(`https://api.telegram.org/bot${TOKEN}/sendPhoto`, { method: "POST", body: fd })).json().catch(() => ({}));
     if (!r.ok) await send(id, caption);
@@ -5003,6 +5023,7 @@ async function sendSession(chats, s, text) {
       if (file) {
         const fd = new FormData();
         for (const [k, v] of Object.entries({ chat_id: String(c), ...extra })) fd.append(k, v);
+        await guardForm(fd, c);
         fd.append("photo", new File([file], `meego-session-${s.id}.jpg`, { type: "image/jpeg" }));
         r = await fetch(`https://api.telegram.org/bot${TOKEN}/sendPhoto`, { method: "POST", body: fd }).then((x) => x.json()).catch(() => ({ ok: false }));
         const got = r.result?.photo?.at(-1)?.file_id;
@@ -5187,6 +5208,7 @@ THE SERVICE
 - Signal messages: Entry, entry zone, TP1, TP2, TP3 and SL. At TP1: close half, secure the profit and set breakeven. The bot then says which: HOLD (SL to entry, momentum is still good, aim for TP2/TP3) or PROTECT (SL to entry +10 pips, momentum is weak), so the rest should close around break-even at worst; after TP2 it goes to TP1. The pips in History are counted with 1/3 closed at each TP, so a member who closes half at TP1 can get a slightly different result. "Running pips" is the profit now, "Floating pips" a loss now.
 - Labels on some signals: AI Confidence = how often similar setups reached TP1 in past data, not a promise. Quality Setup A+ (best) to D comes from the same past data. Expected Move = how far similar trades usually went before the SL. Zone strength STRONGEST / STRONG / WEAK is about the zone only. ⭐ TOP SETUP = Quality A or A+ and AI Confidence 50% or more (Swing: Quality A or A+). In past data these did better than the rest, but about half of them still did not reach TP1, so it is not a promise. Signals without it are normal signals; news, crypto and forex signals have no rating, so they never show it.
 - Plans: Basic, Pro and Ultimate have the SAME access; only the number of days and the price differ, see PRICES. Days left are kept when a member renews or changes plan. Renew: 👤 My plan > Renew > choose a plan > choose the payment method; the bot sends that QR and account number; pay the exact amount, send the receipt here, the admin approves. Never give a bank account number yourself.
+- Messages from the bot are protected: members can't forward, copy, save or screenshot them (Telegram's content protection, so signals stay with members). To enter a trade, type the prices into MT5 yourself or use the EA. Not protected: the payment QR and account number, the EA file and key, and the MEEGO ID.
 
 MT5 EA (button 🤖 MT5 EA sends the file and the member's own key)
 1. Save the file. MT5: File > Open Data Folder > MQL5 > Experts, put it there. Navigator: right-click Expert Advisors > Refresh.
@@ -5217,7 +5239,7 @@ async function chatContext(a, chatId) {
 }
 async function cmdChat(chatId, a, text) {
   const ms = kb(a);
-  if (!a.admin && !a.tier) return a.rawTier ? showPlans(chatId, `Your <b>${esc(a.rawTier)}</b> plan has ended.\n\n💳 <b>Renew your plan</b>`) : send(chatId, noPlan(a));
+  if (!a.admin && !a.tier) return a.rawTier ? showPlans(chatId, `Your <b>${esc(a.rawTier)}</b> plan has ended.\n\n💳 <b>Renew your plan</b>`) : send(chatId, noPlan(a), OPEN);
   if ((await settings()).chatbot === "off") return send(chatId, "💬 The chatbot is off right now. Use the buttons below, or contact the admin.", ms);
   if (!text) return send(chatId, `💬 <b>Ask MEEGO AI</b>\n\nJust type your question here, in Malay or English. For example:\n• Apa maksud Quality Setup A+?\n• Macam mana nak pasang EA?\n• Lot 0.01, SL 50 pips, rugi berapa?${a.admin ? "" : `\n\n${CHAT.limit} questions a day.`}\n\n${DISCLAIMER}`, ms);
   if (text.length > CHAT.maxIn) return send(chatId, `That message is too long. Please keep it under ${CHAT.maxIn} characters.`);
@@ -5261,6 +5283,7 @@ const SWITCHES = {
   autoscan: { name: "🤖 Auto setups", key: "auto_scan", on: (c) => c.auto_scan !== "off" },
   pattern: { name: "📐 Chart patterns", key: "patterns", on: (c) => c.patterns !== "off" },
   session: { name: "🕘 Session reminder", key: "session_alert", on: (c) => c.session_alert !== "off" },
+  protect: { name: "🔒 Block forward / screenshot", key: "protect_content", on: (c) => c.protect_content !== "off" },
   data: { name: "📡 Broker data", key: "", on: (c) => c.data_source === "broker" },
 };
 const SET_BACK = [{ text: "⬅️ Settings", callback_data: "set|home" }];
@@ -5357,6 +5380,7 @@ async function setTap(chatId, a, msgId, what, val) {
   }
   if (what === "sw" && SWITCHES[val]) {
     const sw = SWITCHES[val], now = sw.on(await settings());
+    SAFE.at = 0; // read the switch again for the next message
     if (val === "data") await cmdData(chatId, now ? "off" : "on"); // checks the broker prices first and says why when it can't switch
     else await db.from("app_settings").upsert({ key: sw.key, value: now ? "off" : "on" });
     return setHome(chatId, val === "data" ? null : msgId);
@@ -5475,7 +5499,7 @@ async function onMessage(msg) {
   if (/^\/(admin|activate|renew|remove|customers|post|close|announce|members|autoscan|setbank|addbank|setprice|payments|testsignal|testend|data|pattern|session)\b/.test(t)) return cmdAdmin(chatId, a, text);
   if (t === "/ea" || t.startsWith("/ea ") || t.startsWith("/ea@") || t.includes("mt5")) return cmdEA(chatId, a, t);
   if (t.startsWith("/scanner") || t.includes("chart scanner")) {
-    if (!a.admin && !a.tier) return send(chatId, noPlan(a));
+    if (!a.admin && !a.tier) return send(chatId, noPlan(a), OPEN);
     return send(chatId, "🖼 <b>MEEGO AI · Chart Scanner</b>\n\nSend a <b>screenshot of your chart</b> here (MT4/MT5/TradingView).\n\nTips for the best result:\n• Show the price scale on the right\n• One pair, one timeframe\n• Add the pair in the caption, e.g. <code>XAUUSD M15</code>\n\nMEEGO AI will read it and reply with direction, entry, TP and SL.", kb(a));
   }
   if (a.admin && (t.startsWith("/strategy") || t.includes("strategy"))) return cmdStrategy(chatId);
