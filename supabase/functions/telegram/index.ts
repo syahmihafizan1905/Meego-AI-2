@@ -4367,6 +4367,9 @@ async function sendMap(chatId, a, kind) {
 //   RETEST    = price came back to the broken line and a confirmation candle rejected it (patRetest)
 const PAT_CHECK = "⚠️ <b>Please Analysis Before Entry</b>"; // admin, 24 Dec 2026: on every chart pattern message and signal
 const PAT_ON = true, PAT_TF = [3, 5, 15, 60, 240, 1440, 10080]; // no M1 (admin, 28 Dec 2026: "pattern M1 bnyk fail jadi tkyah buat")
+// Completed patterns only (admin, 29 Dec 2026: "tunggu complete baru kau send, klu tk complete tkyah send"): no FORMING pictures, not in /pattern and not on the EA chart.
+// true = send them again when they form
+const PAT_FORMING = false;
 // Timeframes per kind (admin, 24 Dec 2026): Scalping M3-M5, Intraday M15-H1, Swing H1, H4, D1, W1. M3-M5: the CONFIRMED message only.
 const PAT_SCALP_TF = [3, 5];
 // BUY / SELL signal when a pattern is CONFIRMED (admin, 24 Dec 2026), admin-only trial: entry at the confirmation close, SL beyond the last 3 candles
@@ -4434,12 +4437,12 @@ function patRetest(c, q) {
   }
   return -1;
 }
-// The newest pattern on finished candles c (or null). Every shape is read as if the break goes DOWN; for a break up the chart is turned upside down
-function findPattern(c, P = PAT) {
+// The newest pattern on finished candles c (or null); forming = false: a pattern that is not complete is passed over, so it never hides a completed one. Every shape is read as if the break goes DOWN; for a break up the chart is turned upside down
+function findPattern(c, P = PAT, forming = PAT_FORMING) {
   if (c.length < 80) return null;
   let best = null;
   const n = c.length - 1, a50 = atr(c, 50);
-  const offer = (r) => { if (!best || r.age < best.age || (r.age === best.age && (r.rank > best.rank || (r.rank === best.rank && r.H > best.H)))) best = r; };
+  const offer = (r) => { if (r.brk < 0 && !forming) return; if (!best || r.age < best.age || (r.age === best.age && (r.rank > best.rank || (r.rank === best.rank && r.H > best.H)))) best = r; };
   for (const k of P.zz) {
     const all = swings(c, k, P.tail);
     for (const dir of [-1, 1]) {
@@ -4572,7 +4575,7 @@ async function patternSave(found, now = Date.now()) {
 function patternLines(cfg, now = Date.now()) {
   let m = {};
   try { m = JSON.parse(cfg.pattern_ea || "{}"); } catch { m = {}; }
-  return Object.entries(m).filter(([tf, x]) => PAT_TF.includes(Number(tf)) && now - Number(String(x).split("|")[1]) * 1000 < Math.max(3 * 86400000, 60 * tf * 60000)).map(([, x]) => String(x).replace(/\s*\n\s*/g, " "));
+  return Object.entries(m).filter(([tf, x]) => PAT_TF.includes(Number(tf)) && (PAT_FORMING || String(x).split("|")[4] !== "F") && now - Number(String(x).split("|")[1]) * 1000 < Math.max(3 * 86400000, 60 * tf * 60000)).map(([, x]) => String(x).replace(/\s*\n\s*/g, " "));
 }
 // The chart with the pattern drawn over it: straight lines from swing to swing, the inside shaded, the line that matters, names
 function patternSvg(c, q, tf) {
@@ -4714,7 +4717,7 @@ async function sendPattern(chats, c, q, tf, G, sent) {
     if (!r.ok) await send(id, caption);
   }
 }
-// Every scan: each pattern is sent once when it forms, once when it is confirmed and once on a confirmed retest (admins only)
+// Every scan: each pattern is sent once when it is complete (confirmed) and once on a confirmed retest
 async function patternScan(G, all = []) {
   const cfg = await settings();
   if (!PAT_ON || cfg.patterns === "off") return;
@@ -4747,7 +4750,7 @@ async function cmdPattern(chatId, opt) {
     return send(chatId, `📐 Automatic pattern messages: <b>${opt.toUpperCase()}</b>`);
   }
   const G = sndCandles("XAUUSD", await candles("XAUUSD", "1min"), await candles("XAUUSD", "15min"), await candles("XAUUSD", "1h")), big = await patternBig(), found = PAT_TF.map((tf) => { const c = tf >= 1440 ? big[tf] : G(tf); return [c, c && c.length >= 80 ? findPattern(c) : null, tf]; }).filter((x) => x[1]);
-  if (!found.length) return send(chatId, "📐 No chart pattern on M3 to W1 right now. I'll send one when it appears.\n\n<code>/pattern off</code> stops the automatic messages.");
+  if (!found.length) return send(chatId, "📐 No completed chart pattern on M3 to W1 right now. I'll send one when it completes.\n\n<code>/pattern off</code> stops the automatic messages.");
   await patternSave(found).catch((e) => console.error("pattern for the EA failed", e));
   for (const [c, q, tf] of found) await sendPattern([chatId], c, q, tf, G);
 }
@@ -5065,7 +5068,7 @@ ${GUIDE.en.replace(/<[^>]+>/g, "")}
 THE SERVICE
 - Signals: Scalping, Intraday, and Priority Swing. Buttons: ⚡ Scalping, 📈 Intraday, ⭐ Swing show what is running; 🧭 Direction today's trend; 🖼 Chart Scanner reads a chart screenshot; 📊 History results; 📰 News important USD news; 👤 My plan plan and renewal; 🤖 MT5 EA the auto-copy EA; 📖 How to use the steps for using the bot.
 - __STATUS__
-- Also sent by itself: a reminder with a picture 10 minutes before each session opens (Asia 8:00 AM, London 4:00 PM or 3:00 PM in summer, US 9:00 PM or 8:00 PM in summer, Malaysia time); chart pattern pictures (M3 to W1; FORMING and CONFIRMED are information, the signal is a separate message and only on M15 and up), news messages for 🔴 USD news (AI forecast about a day before, plan 1 hour before, signal 2 minutes before, result afterwards, sometimes a breakout signal after the news). With no running setup, the ⚡ 📈 ⭐ buttons show a ZONE MAPPING: the strongest supply and demand zone, resistance on the tip of an A and support on the tip of a V of the closing prices. It is not an entry signal. The AI forecast is new and has very few results yet.
+- Also sent by itself: a reminder with a picture 10 minutes before each session opens (Asia 8:00 AM, London 4:00 PM or 3:00 PM in summer, US 9:00 PM or 8:00 PM in summer, Malaysia time); chart pattern pictures (M3 to W1), only when a pattern is complete (CONFIRMED), never while it is still forming; the picture is information, the signal is a separate message and only on M15 and up, news messages for 🔴 USD news (AI forecast about a day before, plan 1 hour before, signal 2 minutes before, result afterwards, sometimes a breakout signal after the news). With no running setup, the ⚡ 📈 ⭐ buttons show a ZONE MAPPING: the strongest supply and demand zone, resistance on the tip of an A and support on the tip of a V of the closing prices. It is not an entry signal. The AI forecast is new and has very few results yet.
 - Signal messages: Entry, entry zone, TP1, TP2, TP3 and SL. At TP1: close half, secure the profit and set breakeven. The bot then says which: HOLD (SL to entry, momentum is still good, aim for TP2/TP3) or PROTECT (SL to entry +10 pips, momentum is weak), so the rest should close around break-even at worst; after TP2 it goes to TP1. The pips in History are counted with 1/3 closed at each TP, so a member who closes half at TP1 can get a slightly different result. "Running pips" is the profit now, "Floating pips" a loss now.
 - Labels on some signals: AI Confidence = how often similar setups reached TP1 in past data, not a promise. Quality Setup A+ (best) to D comes from the same past data. Expected Move = how far similar trades usually went before the SL. Zone strength STRONGEST / STRONG / WEAK is about the zone only. ⭐ TOP SETUP = Quality A or A+ and AI Confidence 50% or more (Swing: Quality A or A+). In past data these did better than the rest, but about half of them still did not reach TP1, so it is not a promise. Signals without it are normal signals; news, crypto and forex signals have no rating, so they never show it.
 - Plans: Basic, Pro and Ultimate have the SAME access; only the number of days and the price differ, see PRICES. Days left are kept when a member renews or changes plan. Renew: 👤 My plan > Renew > choose a plan > choose the payment method; the bot sends that QR and account number; pay the exact amount, send the receipt here, the admin approves. Never give a bank account number yourself.
