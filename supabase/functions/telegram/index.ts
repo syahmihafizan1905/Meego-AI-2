@@ -37,11 +37,208 @@ async function guarded(chatId) {
   return SAFE.on && !SAFE.ids.includes(String(chatId));
 }
 const guardForm = async (fd, chatId) => { if (await guarded(chatId)) fd.append("protect_content", "true"); };
+// A dropped connection to Telegram (29 Dec 2026, 22:50: "connection reset") used to end the whole loop, so the members after that one got nothing.
+// Now: one more try, then { ok: false } and the loop goes on with the next member. The address holds the bot's token, so it is never logged.
+async function tgPost(method, init) {
+  for (let i = 0; i < 2; i++) {
+    try { const r = await fetch(`https://api.telegram.org/bot${TOKEN}/${method}`, { method: "POST", ...init }); return await r.json().catch(() => ({ ok: false })); }
+    catch (e) { if (i) console.error("no connection to Telegram", method, String(e?.message ?? e).split(TOKEN || "\0").join("<token>").slice(0, 200)); else await new Promise((r) => setTimeout(r, 500)); }
+  }
+  return { ok: false };
+}
+const tgUpload = (method, fd) => tgPost(method, { body: fd });
 async function tg(method, body) {
   if (/^(send(?!ChatAction)|copyMessage|forwardMessage)/.test(method) && body.protect_content === undefined && await guarded(body.chat_id)) body = { ...body, protect_content: true };
-  const r = await fetch(`https://api.telegram.org/bot${TOKEN}/${method}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  return await r.json().catch(() => ({ ok: false }));
+  if (body.reply_markup && isChan(body.chat_id)) body = { ...body, reply_markup: await chanKeys(body.reply_markup) };
+  return tgPost(method, { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 }
+/* ---------- the private signal channel (admin, 29 Dec 2026: "bila customer ss dia jadi kosong") ----------
+   Telegram blanks screenshots only in a channel / group with "Restrict saving content", never in a chat with a bot. So with the channel ON (⚙️ Settings), everything
+   that went to all members (signals, pictures, TP / SL, zones, news, session banners) goes to the admin's chat and to the channel. Plans, payment, EA and chatbot stay in the bot.
+   Getting in: a link that only asks to join; the bot lets in members with an active plan and nobody else (onJoin). Out: when the plan ends (daily) or the admin ends it.
+   app_settings "channel" = { id, title, link, on }, "channel_maps" = the last zone mapping of each kind. */
+const BOT_ID = Number(TOKEN.split(":")[0]) || 0;
+let CH = { at: 0, v: null }, CHR = { at: 0, ok: true };
+const CHIN = new Map(); // who is known to be inside, for 10 minutes
+async function chan(fresh = false) {
+  if (fresh || Date.now() - CH.at > 30000) {
+    try {
+      const { data, error } = await db.from("app_settings").select("value").eq("key", "channel").maybeSingle();
+      if (!error) CH = { at: Date.now(), v: JSON.parse(data?.value || "null") };
+    } catch (e) { console.error("channel setting not read", String(e?.message ?? e)); }
+  }
+  return CH.v?.id ? CH.v : null;
+}
+async function chanSave(v) { await db.from("app_settings").upsert({ key: "channel", value: JSON.stringify(v) }); CH = { at: Date.now(), v }; CHR.at = 0; }
+const isChan = (chatId) => !!CH.v?.id && String(chatId) === String(CH.v.id);
+const chanTag = (c) => String(c.id).replace(/^-100/, "");
+// Buttons in the channel: only Refresh works there. A button for the bot becomes a link to the bot; the menu under the typing box doesn't exist in a channel
+async function chanKeys(m) {
+  if (!m.inline_keyboard) return undefined;
+  const name = await botName(), rows = m.inline_keyboard.map((r) => r.map((b) => {
+    if (b.url || String(b.callback_data).startsWith("lv|")) return b;
+    const [k, x] = String(b.callback_data || "").split("|"), i = nhKeys.indexOf(x);
+    return k === "nh" && name ? { text: b.text, url: `https://t.me/${name}?start=news${i >= 0 ? "-" + i : ""}` } : null;
+  }).filter(Boolean)).filter((r) => r.length);
+  return rows.length ? { inline_keyboard: rows } : undefined;
+}
+async function chanWarn(text) {
+  const { data } = await db.from("app_settings").select("value").eq("key", "channel_warn").maybeSingle();
+  if (Date.now() - Number(data?.value || 0) < 6 * 3600000) return;
+  await db.from("app_settings").upsert({ key: "channel_warn", value: String(Date.now()) });
+  for (const id of await adminIds()) await send(id, `⚠️ <b>SIGNAL CHANNEL</b>\n${text}\n\nBuka ⚙️ Settings → 📢 Signal channel.`);
+}
+// The channel when it is ON and the bot can post there. If not (bot removed, channel deleted), signals go to the members' chats again, so nobody misses one, and the admin is told
+async function chanLive() {
+  const c = await chan();
+  if (!c?.on) return null;
+  if (Date.now() - CHR.at > 600000) {
+    const r = await tg("getChatMember", { chat_id: c.id, user_id: BOT_ID });
+    if (!r.ok && ![400, 403].includes(r.error_code)) return c; // Telegram didn't answer: that says nothing about the channel
+    CHR = { at: Date.now(), ok: r.result?.status === "administrator" && !!r.result.can_post_messages };
+    if (!CHR.ok) await chanWarn("Bot tak boleh post dalam channel, jadi signal dihantar dalam chat bot macam dulu.");
+  }
+  return CHR.ok ? c : null;
+}
+async function chanStatus(c, userId) { // "in", "out" or "?" (Telegram didn't answer)
+  if (Date.now() - (CHIN.get(String(userId)) ?? 0) < 600000) return "in";
+  const r = await tg("getChatMember", { chat_id: c.id, user_id: Number(userId) });
+  if (!r.ok) return r.error_code === 400 ? "out" : "?";
+  const isIn = /^(creator|administrator|member)$/.test(r.result?.status) || (r.result?.status === "restricted" && r.result.is_member);
+  if (isIn) CHIN.set(String(userId), Date.now());
+  return isIn ? "in" : "out";
+}
+// A member with a plan: inside, or let in now if the request is still waiting (a request the bot missed)
+async function chanInside(c, userId) {
+  if ((await chanStatus(c, userId)) !== "out") return true;
+  const r = await tg("approveChatJoinRequest", { chat_id: c.id, user_id: Number(userId) });
+  if (r.ok) CHIN.set(String(userId), Date.now());
+  return !!r.ok;
+}
+const chanOpen = (c, text = "📢 Open Signal Channel") => ({ reply_markup: { inline_keyboard: [[{ text, url: c.link }]] } });
+const CH_HOW = "Tap the button, then <b>Request to Join</b>. You're let in right away.\nThe link only works for members with an active plan.";
+const CH_JOIN = `📢 <b>MEEGO AI SIGNAL CHANNEL</b>\n\nSignals are posted in our private channel.\n${CH_HOW}`;
+const CH_MOVE = `📢 <b>SIGNALS ARE MOVING TO A PRIVATE CHANNEL</b>\n\nFrom now on, new signals are posted there, not in this chat.\n${CH_HOW}`;
+const CH_NEW = "🔔 <b>A new signal was just posted</b>\nYou're not in the private channel yet. Tap the button, then <b>Request to Join</b>.";
+const CH_IN = "✅ <b>You're in!</b>\nSignals are posted in the channel. Turn on its notifications so you don't miss one.";
+const CH_NO = "🔒 <b>This channel is for members with an active plan.</b>\nChoose a plan first, then you can join.";
+const chanInvite = (chatId, c, text = CH_JOIN) => send(chatId, text, chanOpen(c, "🔓 Join Signal Channel"));
+// Someone tapped "Request to Join"
+async function onJoin(q) {
+  const c = await chan(true);
+  if (!c || String(q.chat?.id) !== String(c.id)) return;
+  const a = await account(q.from.id);
+  if (a.admin || a.tier) {
+    const r = await tg("approveChatJoinRequest", { chat_id: c.id, user_id: q.from.id });
+    if (!r.ok && (await chanStatus(c, q.from.id)) !== "in") return console.error("join request not approved", r.error_code, r.description);
+    CHIN.set(String(q.from.id), Date.now());
+    return send(q.from.id, CH_IN, chanOpen(c));
+  }
+  await send(q.user_chat_id ?? q.from.id, CH_NO, { reply_markup: { inline_keyboard: [[{ text: "💳 Choose a plan", url: `https://t.me/${await botName()}?start=join` }]] } }); // before declining: after that the bot can't write to a stranger
+  return tg("declineChatJoinRequest", { chat_id: c.id, user_id: q.from.id });
+}
+// Take someone out; they can come back with the same link after they renew
+async function chanOut(c, userId) {
+  CHIN.delete(String(userId));
+  if ((await chanStatus(c, userId)) !== "in") return false;
+  CHIN.delete(String(userId));
+  await tg("unbanChatMember", { chat_id: c.id, user_id: Number(userId) }); // removes a member without blocking them
+  if ((await chanStatus(c, userId)) === "in") {
+    CHIN.delete(String(userId));
+    await tg("banChatMember", { chat_id: c.id, user_id: Number(userId) });
+    await tg("unbanChatMember", { chat_id: c.id, user_id: Number(userId), only_if_banned: true });
+  }
+  return true;
+}
+const chanEnd = async (userId) => { const c = await chan(); if (c) await chanOut(c, userId).catch((e) => console.error("not taken out of the channel", String(e?.message ?? e))); };
+// Every day: everybody without a plan goes out, and the admin hears it when screenshots are allowed again
+async function chanDaily() {
+  const c = await chan(true);
+  if (!c?.on) return;
+  const { data } = await db.from("telegram_users").select("*");
+  for (const u of (data ?? []).filter((u) => !u.is_admin && !planOf(u).tier).slice(0, 1000)) { await chanOut(c, u.chat_id); await new Promise((r) => setTimeout(r, 40)); }
+  const k = await chanCheck(c);
+  if (k.found && !k.safe) await chanWarn("<b>Restrict Saving Content</b> dah OFF, jadi customer boleh screenshot. ON balik dalam channel: Edit → Channel Type.");
+}
+// After a new signal: members who haven't joined yet are told, without the prices
+async function chanRemind(c) {
+  const { data } = await db.from("telegram_users").select("*");
+  for (const u of (data ?? []).filter((u) => !u.is_admin && planOf(u).tier)) if (!(await chanInside(c, u.chat_id))) { await chanInvite(u.chat_id, c, CH_NEW); await new Promise((r) => setTimeout(r, 60)); }
+}
+// ⚡ 📈 ⭐ for a member: the signal or the zone mapping is opened in the channel. A new mapping is posted there at most once per gap
+const CH_GAP = { Scalping: 3600000, Intraday: 4 * 3600000, Swing: 12 * 3600000 };
+async function chanSignal(chatId, c, kind, list) {
+  if (!(await chanInside(c, chatId))) return chanInvite(chatId, c);
+  const head = `<b>${esc(kindOf(kind).title)}</b>\n`, msg = (id) => `https://t.me/c/${chanTag(c)}/${id}`;
+  if (list.length) {
+    const top = list.slice(0, 3), { data } = await db.from("tg_live").select("*").eq("chat_id", c.id).in("signal_id", top.map((s) => s.id));
+    const at = (s) => Math.max(0, ...(data ?? []).filter((r) => r.signal_id === s.id).map((r) => Number(r.message_id)));
+    return send(chatId, `${head}${list.length === 1 ? "1 setup is" : `${list.length} setups are`} running now. Open ${list.length === 1 ? "it" : "them"} in the private channel.`, { reply_markup: { inline_keyboard: top.map((s, i) => [{ text: `📢 Open signal${top.length > 1 ? " " + (i + 1) : ""}`, url: at(s) ? msg(at(s)) : c.link }]) } });
+  }
+  let maps = {}; try { maps = JSON.parse((await settings()).channel_maps || "{}"); } catch (_) { maps = {}; }
+  let m = maps[kind];
+  if (CH_GAP[kind] && (!m || m.ch !== String(c.id) || Date.now() - m.t > CH_GAP[kind])) {
+    const id = await sendMap(c.id, { chatId: c.id, admin: false, channel: true }, kind).catch((e) => { console.error("zone mapping for the channel failed", String(e?.message ?? e)); return null; });
+    m = id ? { t: Date.now(), id, ch: String(c.id) } : null;
+    if (m) await db.from("app_settings").upsert({ key: "channel_maps", value: JSON.stringify({ ...maps, [kind]: m }) });
+  }
+  return send(chatId, `${head}No setup right now. ${m ? "The zone mapping is in the private channel. " : ""}A signal is posted there as soon as a setup is complete.`, { reply_markup: { inline_keyboard: [[{ text: m ? "🗺 Open zone mapping" : "📢 Open Signal Channel", url: m ? msg(m.id) : c.link }]] } });
+}
+/* the admin's page: ⚙️ Settings → 📢 Signal channel */
+const CH_RIGHTS = { is_anonymous: false, can_manage_chat: true, can_delete_messages: true, can_manage_video_chats: false, can_restrict_members: true, can_promote_members: false, can_change_info: false, can_invite_users: true, can_post_stories: false, can_edit_stories: false, can_delete_stories: false, can_send_welcome_messages: false, can_post_messages: true, can_edit_messages: true };
+const CH_PICK = { keyboard: [[{ text: "📢 Pilih channel", request_chat: { request_id: 68, chat_is_channel: true, chat_has_username: false, user_administrator_rights: CH_RIGHTS, bot_administrator_rights: CH_RIGHTS, request_title: true } }], [{ text: "✖ Batal" }]], resize_keyboard: true, one_time_keyboard: true };
+async function chanCheck(c) {
+  const [chat, me] = await Promise.all([tg("getChat", { chat_id: c.id }), tg("getChatMember", { chat_id: c.id, user_id: BOT_ID })]), m = me.result ?? {}, adm = m.status === "administrator";
+  const k = { found: !!chat.ok, priv: !!chat.ok && !chat.result.username, safe: !!chat.result?.has_protected_content, post: adm && !!m.can_post_messages, invite: adm && !!m.can_invite_users, kick: adm && !!m.can_restrict_members, title: chat.result?.title };
+  return { ...k, ok: k.found && k.priv && k.safe && k.post && k.invite && k.kick };
+}
+async function chanPage(chatId, msgId, note = "") {
+  const c = await chan(true), top = "📢 <b>SIGNAL CHANNEL</b>\n\n" + (note ? note + "\n\n" : "");
+  if (!c) return setPage(chatId, msgId, `${top}Belum sambung. Dalam channel private, screenshot customer jadi kosong.\n\n1. Buat channel <b>Private</b> di Telegram\n2. Edit → Channel Type → ON <b>Restrict Saving Content</b>\n3. Tekan butang bawah dan pilih channel tu`, [[{ text: "➕ Sambung channel", callback_data: "set|ch|pick" }], SET_BACK]);
+  const [k, n, { data }] = await Promise.all([chanCheck(c), tg("getChatMemberCount", { chat_id: c.id }), db.from("telegram_users").select("*")]), act = (data ?? []).filter((u) => !u.is_admin && planOf(u).tier).length, y = (v, t) => `${v ? "✅" : "❌"} ${t}`;
+  return setPage(chatId, msgId, [`${top}<b>${esc(k.title ?? c.title ?? "Channel")}</b>`, "",
+    ...(k.found ? [y(k.priv, "Channel private"), y(k.safe, "Restrict Saving Content (screenshot kosong)"), y(k.post, "Bot boleh post"), y(k.invite, "Bot boleh bagi customer masuk"), y(k.kick, "Bot boleh keluarkan customer")] : ["❌ Bot tak jumpa channel ni. Tambah bot sebagai admin dalam channel, lepas tu tekan Semak semula."]), "",
+    `👥 Dalam channel: <b>${n.ok ? n.result : "?"}</b> · customer aktif: <b>${act}</b>`,
+    c.on ? "Status: ✅ <b>ON</b>, signal customer keluar dalam channel" : "Status: ⛔ <b>OFF</b>, signal customer keluar dalam chat bot macam biasa",
+    ...(!c.on && !k.ok ? ["", "Betulkan yang ❌ dulu, baru boleh ON."] : [])].join("\n"), [
+    ...(k.post ? [[{ text: "🧪 Hantar mesej ujian", callback_data: "set|ch|test" }]] : []),
+    ...(c.on ? [[{ text: "⛔ Tukar OFF", callback_data: "set|ch|off" }]] : k.ok ? [[{ text: "✅ Tukar ON", callback_data: "set|ch|on" }]] : []),
+    [{ text: "🔄 Semak semula", callback_data: "set|ch|home" }, ...(c.on ? [] : [{ text: "🔁 Tukar channel", callback_data: "set|ch|pick" }])], SET_BACK]);
+}
+async function chanTap(chatId, msgId, val) {
+  const c = await chan(true);
+  if (val === "pick" && !c?.on) return send(chatId, "Tekan <b>📢 Pilih channel</b> di bawah, lepas tu pilih channel kau. Bot jadi admin channel tu.", { reply_markup: CH_PICK });
+  if (!c) return chanPage(chatId, msgId);
+  if (val === "test") { const r = await send(c.id, "🧪 <b>TEST</b>\nThis is a test message."); return chanPage(chatId, null, r.ok ? "🧪 Mesej ujian dah dihantar. Cuba screenshot channel tu: sepatutnya kosong." : `⚠️ Mesej ujian gagal: ${esc(r.description || "tiada sambungan")}`); }
+  if (val === "on" || val === "yes") {
+    if (!(await chanCheck(c)).ok) return chanPage(chatId, msgId);
+    const { data } = await db.from("telegram_users").select("*"), mem = (data ?? []).filter((u) => !u.is_admin && planOf(u).tier);
+    if (val === "on") return setPage(chatId, msgId, `📢 <b>ON SIGNAL CHANNEL?</b>\n\n• ${mem.length} customer aktif dapat link untuk join\n• Signal baru keluar dalam channel sahaja, bukan dalam chat bot mereka\n• Kau masih dapat signal dalam chat ni`, [[{ text: "✅ Ya, ON", callback_data: "set|ch|yes" }, { text: "✖ Tak jadi", callback_data: "set|ch|home" }]]);
+    if (c.on) return chanPage(chatId, msgId);
+    await hookUp(await settings());
+    await chanSave({ ...c, on: true });
+    const { data: sigs } = await db.from("signals").select("id,data").order("updated_at", { ascending: false }).limit(100), px0 = {};
+    for (const r of (sigs ?? []).filter((r) => r.data?.sym && r.data.status === "running" && !r.data.trial && !r.data.test && !r.data.wait && !r.data.pending).slice(0, 5).reverse()) await sendLive(c.id, { id: r.id, ...r.data }, kindOf(r.data.kind).title, await priceOf(r.data.sym, px0)); // what is running now, so the members can still see it
+    let n = 0;
+    for (const u of mem) if (!(await chanInside(c, u.chat_id))) { const r = await chanInvite(u.chat_id, c, CH_MOVE); if (r.ok) n++; await new Promise((r) => setTimeout(r, 60)); }
+    return chanPage(chatId, msgId, `✅ Dah ON. Link join dihantar kepada ${n} customer.`);
+  }
+  if (val === "off") { await chanSave({ ...c, on: false }); return chanPage(chatId, msgId, "⛔ Dah OFF. Signal customer keluar dalam chat bot balik."); }
+  return chanPage(chatId, msgId);
+}
+// The admin picked a channel with the 📢 Pilih channel button
+async function chanPicked(chatId, sh) {
+  const c = await chan(true);
+  if (c?.on) return send(chatId, "Tukar OFF signal channel dulu sebelum tukar channel.", { reply_markup: ADMIN_MENU });
+  const id = sh.chat_id, l = await tg("createChatInviteLink", { chat_id: id, name: "MEEGO AI members", creates_join_request: true });
+  if (!l.ok) return send(chatId, `⚠️ Bot belum jadi admin dalam <b>${esc(sh.title || "channel tu")}</b>.\n\nBuka channel → Edit → Administrators → Add Admin → @${await botName()}, ON semua kecuali Add New Admins. Lepas tu tekan ➕ Sambung channel sekali lagi.`, { reply_markup: ADMIN_MENU });
+  await chanSave({ id, title: sh.title || "", link: l.result.invite_link, on: false });
+  await hookUp(await settings());
+  await send(chatId, `✅ Channel <b>${esc(sh.title || "")}</b> dah disambung.`, { reply_markup: ADMIN_MENU });
+  return chanPage(chatId, null);
+}
+// Which updates Telegram sends to the bot: join requests have to be asked for
+const hookUp = (cfg, extra = {}) => tg("setWebhook", { url: cfg.telegram_url, secret_token: cfg.telegram_secret || "", allowed_updates: ["message", "callback_query", "chat_join_request"], ...extra });
 const MENU = { keyboard: [[{ text: "⚡ Scalping" }, { text: "📈 Intraday" }, { text: "⭐ Swing" }], [{ text: "🧭 Direction" }, { text: "🖼 Chart Scanner" }], [{ text: "📊 History" }, { text: "📰 News" }], [{ text: "👤 My plan" }, { text: "🤖 MT5 EA" }, { text: "❓ Help" }], [{ text: "📖 How to use" }, { text: "💬 Ask MEEGO AI" }]], resize_keyboard: true };
 const ADMIN_MENU = { keyboard: [[{ text: "➕ Add customer" }, { text: "👥 Customers" }, { text: "⚙️ Settings" }], [{ text: "⚡ Scalping" }, { text: "📈 Intraday" }, { text: "⭐ Swing" }], [{ text: "🧭 Direction" }, { text: "🖼 Chart Scanner" }], [{ text: "📊 History" }, { text: "📰 News" }], [{ text: "🧠 Strategy" }, { text: "🤖 MT5 EA" }, { text: "❓ Help" }], [{ text: "📖 How to use" }, { text: "💬 Ask MEEGO AI" }]], resize_keyboard: true };
 const KIND = {
@@ -282,7 +479,7 @@ async function sendVideo(chatId, name, caption, extra = {}) {
   for (const [k, v] of Object.entries(extra)) fd.append(k, typeof v === "string" ? v : JSON.stringify(v));
   await guardForm(fd, chatId);
   fd.append("animation", new File([await res.blob()], `meego-${name}.mp4`, { type: "video/mp4" }));
-  const r = await (await fetch(`https://api.telegram.org/bot${TOKEN}/sendAnimation`, { method: "POST", body: fd })).json().catch(() => ({ ok: false }));
+  const r = await tgUpload("sendAnimation", fd);
   const fid = r.result?.animation?.file_id ?? r.result?.document?.file_id ?? r.result?.video?.file_id;
   if (r.ok && fid) await db.from("app_settings").upsert({ key, value: fid });
   return r;
@@ -340,6 +537,8 @@ async function cmdSignal(chatId, a, kind) {
     signalsOf(kind).then((l) => l.filter((s) => s.status === "running" && canSeeSignal(a, s)).sort((x, y) => y.time - x.time)),
     scanAnimation(chatId, kind),
   ]);
+  const ch = a.admin ? null : await chanLive();
+  if (ch) return chanSignal(chatId, ch, kind, list);
   if (!list.length && a.admin && kind === "Swing" && !SWING_ON) return send(chatId, "⏸ <b>Swing ditutup</b> sejak 25 Dis (SL besar, signal sebenar rugi). Scalping dan Intraday masih jalan.", { reply_markup: ADMIN_MENU });
   if (!list.length && !TRIAL.includes(kind) && /^(Scalping|Intraday|Swing)$/.test(kind)) return sendMap(chatId, a, kind); // no setup yet: the zones the bot is waiting at
   if (!list.length) return send(chatId, TRIAL.includes(kind) && !a.admin ? `No ${kind.toLowerCase()} signal right now. Auto ${kind.toLowerCase()} signals are paused while we re-test the setup.${kind === "Scalping" ? " News signals still come here." : kind === "Intraday" ? " The 9:59 AM setup still comes here." : ""}` : kindOf(kind).none);
@@ -406,7 +605,9 @@ async function liveTick(price) {
   if (!(price > 0) || val("data_source") !== "broker") return;
   if (start - (st.at || 0) < 3500 || start < (st.until || 0)) return; // just done, or still busy
   const day = today(), used = (st.day === day ? st.n || 0 : 0) + 1;
-  const { data } = await db.from("tg_live").select("*").order("created_at", { ascending: true }).limit(2000), rows = data ?? [];
+  const { data } = await db.from("tg_live").select("*").order("created_at", { ascending: true }).limit(2000), all = data ?? [];
+  await chan();
+  const own = all.filter((r) => isChan(r.chat_id)), rows = [...(own.length ? [own[used % own.length]] : []), ...all.filter((r) => !isChan(r.chat_id))]; // the channel: about 20 messages a minute is Telegram's limit, so one of its messages per price, in turn
   if (!rows.length) return;
   const save = (v) => db.from("app_settings").upsert({ key: "live_tick", value: JSON.stringify(LT = { ...v, day, n: used }) });
   let i = (st.i || 0) < rows.length ? st.i || 0 : 0, n = 0, wait = 0;
@@ -627,7 +828,8 @@ async function cmdHistory(chatId, a) {
 async function cmdPlan(chatId, a) {
   if (a.admin) return send(chatId, `👤 Role: <b>ADMIN</b>\nMEEGO ID: <code>${chatId}</code>\n\nSend /admin for the admin commands.`);
   if (!a.rawTier) return showPlans(chatId);
-  return send(chatId, `👤 Plan: <b>${esc(a.rawTier)}</b>${a.end ? `\nEnds: <b>${esc(a.end)}</b>` : ""}\nMEEGO ID: <code>${chatId}</code>${a.tier ? "" : "\n\n⚠️ This plan has ended."}`, { ...OPEN, reply_markup: { inline_keyboard: [[{ text: "💳 Renew / upgrade", callback_data: "plans" }]] } });
+  const ch = a.tier ? await chanLive() : null;
+  return send(chatId, `👤 Plan: <b>${esc(a.rawTier)}</b>${a.end ? `\nEnds: <b>${esc(a.end)}</b>` : ""}\nMEEGO ID: <code>${chatId}</code>${a.tier ? "" : "\n\n⚠️ This plan has ended."}`, { ...OPEN, reply_markup: { inline_keyboard: [...(ch ? [[{ text: "📢 Open Signal Channel", url: ch.link }]] : []), [{ text: "💳 Renew / upgrade", callback_data: "plans" }]] } });
 }
 function ema(arr, n) { const k = 2 / (n + 1); let e = arr[0]; return arr.map((v, i) => (e = i ? v * k + e * (1 - k) : v)); }
 function trend(closes) {
@@ -1796,7 +1998,7 @@ async function fcButton(chatId, a) {
   if (!n) return send(chatId, "🔮 No 🔴 news to forecast in this week's calendar. The new week appears on Sunday.");
   const { cur } = await fcState();
   if (cur?.t === n.t && (!a.admin || Date.now() - cur.at < 60 * 60000)) return send(chatId, fcText(cur), FC_BTN);
-  if (!a.admin) return send(chatId, `🔮 The forecast for <b>${esc(n.keys.join(" + "))}</b> comes here by itself, about a day before the news.`);
+  if (!a.admin) return send(chatId, `🔮 The forecast for <b>${esc(n.keys.join(" + "))}</b> ${(await chanLive()) ? "is posted in the signal channel" : "comes here by itself"}, about a day before the news.`);
   const tr = await fcTry(n.t, "button");
   if (!tr) return send(chatId, "🔮 A forecast is being made already. Please wait a minute.");
   await send(chatId, "🔮 Reading the data for the next news. This takes about 1-2 minutes...");
@@ -3733,8 +3935,7 @@ async function sendFile(chatId, name, content, caption) { // the EA file: never 
   fd.append("chat_id", String(chatId));
   if (caption) { fd.append("caption", caption); fd.append("parse_mode", "HTML"); }
   fd.append("document", new Blob([content], { type: "application/octet-stream" }), name);
-  const r = await fetch(`https://api.telegram.org/bot${TOKEN}/sendDocument`, { method: "POST", body: fd });
-  return await r.json().catch(() => ({ ok: false }));
+  return tgUpload("sendDocument", fd);
 }
 async function saveEaFile(chatId, msg) {
   const doc = msg.document, ext = doc.file_name.split(".").pop().toLowerCase(), name = "MEEGO_AI_EA." + ext, all = /\ball\b/i.test(String(msg.caption || ""));
@@ -3799,6 +4000,14 @@ async function grant(u, tier, days) {
   const base = u.plan_end && u.tier && u.plan_end >= today() ? u.plan_end : today(); // days left are always kept: all plans have the same access
   const end = addDays(base, days);
   await db.from("telegram_users").update({ tier, plan_end: end }).eq("chat_id", u.chat_id);
+  const ch = await chanLive();
+  if (ch) {
+    await tg("unbanChatMember", { chat_id: ch.id, user_id: Number(u.chat_id), only_if_banned: true });
+    const inside = await chanInside(ch, u.chat_id);
+    await welcome(u.chat_id, inside ? `✅ Your <b>${tier}</b> plan is active until <b>${end}</b>.\n\nYou're already in the signal channel, nothing else to do.` : `🎉 Welcome to <b>MEEGO AI</b>! Your <b>${tier}</b> plan is active until <b>${end}</b>.\n\nOne more step: join the signal channel below.`, { reply_markup: MENU });
+    if (!inside) await chanInvite(u.chat_id, ch);
+    return end;
+  }
   await welcome(u.chat_id, `🎉 Welcome to <b>MEEGO AI</b>! Your <b>${tier}</b> plan is active until <b>${end}</b>.\n\nYou'll get new signals here automatically. Tap ⚡ Scalping, 📈 Intraday or ⭐ Swing to see what's running.${TRIAL.length ? ` Auto ${trialText} signals are being re-tested and aren't sent right now; news signals and the admin's signals are.` : BETA.length ? `\n\n${BETA_PLAN}` : ""}`, { reply_markup: MENU });
   return end;
 }
@@ -3829,12 +4038,15 @@ async function cmdCustomers(chatId) {
   const waiting = (pend ?? []).slice(0, 20).map((p) => [{ text: `⏳ ${showRef(p.ref)} · ${p.tier} · ${p.days}d (cancel)`, callback_data: `q|${p.ref}` }]);
   return send(chatId, "<b>Customers</b>\n✅ active · ⏰ ends within 7 days · ❌ ended · ⏳ hasn't pressed START yet\n\nTap a customer to renew, change or end their plan.", { reply_markup: { inline_keyboard: [...rows, ...waiting] } });
 }
+const CHLV = new Map(); // Refresh in the channel: when each message was last changed
 async function onCallback(q) {
   await tg("answerCallbackQuery", { callback_query_id: q.id });
   const chatId = q.message?.chat?.id, msgId = q.message?.message_id;
   if (!chatId) return;
-  const a = await account(chatId);
-  const [kind, x, y, z] = String(q.data || "").split("|");
+  const [kind, x, y, z] = String(q.data || "").split("|"), inChan = !!(await chan()) && isChan(chatId);
+  if (inChan && (kind !== "lv" || Date.now() - (CHLV.get(msgId) ?? 0) < 10000)) return; // in the channel only Refresh, at most every 10 seconds for a message
+  if (inChan) CHLV.set(msgId, Date.now());
+  const a = inChan ? { admin: false, tier: "channel" } : await account(chatId);
   if (kind === "lv") {
     if (!a.admin && !a.tier) return;
     const [{ data: row }, { data: sig }] = await Promise.all([
@@ -3845,7 +4057,7 @@ async function onCallback(q) {
     const s = { id: sig.id, ...sig.data };
     return editLive(row ?? { chat_id: chatId, message_id: msgId, title: kindOf(s.kind).title, created_at: new Date().toISOString() }, s, { now: true });
   }
-  if (kind === "gd" && GUIDE[x]) return tg("editMessageText", { chat_id: chatId, message_id: msgId, text: GUIDE[x], parse_mode: "HTML", disable_web_page_preview: true, ...guideKeys(x) });
+  if (kind === "gd" && GUIDE[x]) return tg("editMessageText", { chat_id: chatId, message_id: msgId, text: await guideText(x), parse_mode: "HTML", disable_web_page_preview: true, ...guideKeys(x) });
   if (kind === "plans") return showPlans(chatId); // Renew: choose a plan first, then the QR and account (admin, 24 Dec 2026)
   if (kind === "buy") return startPayment(chatId, x, a);
   if (kind === "pm") return pickPayment(chatId, a, x, y);
@@ -3884,6 +4096,7 @@ async function onCallback(q) {
   if (kind === "x" && u) return edit(`End <b>${esc(nameOf(u))}</b>'s plan now?`, { inline_keyboard: [[{ text: "Yes, end it", callback_data: `xx|${u.chat_id}` }, { text: "No", callback_data: `c|${u.chat_id}` }]] });
   if (kind === "xx" && u) {
     await db.from("telegram_users").update({ tier: null, plan_end: null }).eq("chat_id", u.chat_id);
+    if (!u.is_admin) await chanEnd(u.chat_id);
     return edit(`⛔ ${esc(nameOf(u))}'s plan has been ended.`);
   }
   if (kind === "q") {
@@ -3975,12 +4188,15 @@ async function cmdAdmin(chatId, a, text) {
     const end = addDays(base, days);
     await db.from("telegram_users").update({ plan_end: end }).eq("chat_id", u.chat_id);
     await send(u.chat_id, `✅ Your <b>${esc(u.tier)}</b> plan has been renewed until <b>${end}</b>.`);
+    const ch = await chanLive();
+    if (ch && !(await chanInside(ch, u.chat_id))) await chanInvite(u.chat_id, ch);
     return send(chatId, `✅ ${esc(nameOf(u))} renewed until <b>${end}</b>.`);
   }
   if (cmd === "/remove") {
     const u = await findUser(parts[1]);
     if (!u) return send(chatId, "Customer not found.");
     await db.from("telegram_users").update({ tier: null, plan_end: null }).eq("chat_id", u.chat_id);
+    if (!u.is_admin) await chanEnd(u.chat_id);
     return send(chatId, `✅ ${esc(nameOf(u))}'s plan has been ended.`);
   }
   if (cmd === "/pattern") return cmdPattern(chatId, (parts[1] || "").toLowerCase());
@@ -4362,7 +4578,7 @@ async function sendChart(chats, s) {
       fd.append("chat_id", String(c)); fd.append("caption", caption); fd.append("parse_mode", "HTML");
       await guardForm(fd, c);
       fd.append("photo", new Blob([png], { type: "image/png" }), "signal.png");
-      const r = await (await fetch(`https://api.telegram.org/bot${TOKEN}/sendPhoto`, { method: "POST", body: fd })).json().catch(() => ({}));
+      const r = await tgUpload("sendPhoto", fd);
       fileId = r.result?.photo?.at(-1)?.file_id ?? null;
     }
     await new Promise((r) => setTimeout(r, 60));
@@ -4461,6 +4677,7 @@ async function sendMap(chatId, a, kind) {
   const k = MAPK[kind], NL = String.fromCharCode(10), my = a.admin, name = kind.toLowerCase();
   let mp = null;
   try { mp = JSON.parse((await settings())["map_XAUUSD"] || "null"); } catch { mp = null; }
+  if (a.channel && (!mp || Date.now() - mp.t > 30 * 60000)) return null; // nothing to post in the channel
   if (!mp || Date.now() - mp.t > 30 * 60000) return send(chatId, my ? `No ${name} setup right now, and the zone mapping isn't ready (market closed or no fresh prices).` : kindOf(kind).none, kb(a));
   const price = (await priceOf("XAUUSD", { now: true }).catch(() => null)) ?? mp.price, p = pip("XAUUSD"), X = (v) => `<code>${px(v, "XAUUSD")}</code>`;
   const c = (await candles("XAUUSD", k.tf)).slice(-CHART_N), cH = Math.max(...c.map((x) => x.h)), cL = Math.min(...c.map((x) => x.l)), room = (cH - cL) * 0.2;
@@ -4482,17 +4699,18 @@ async function sendMap(chatId, a, kind) {
     "",
     my ? "Signal keluar sendiri bila harga sampai dan setup lengkap." : "This is not an entry signal. You'll get a message here when a setup is complete.",
   ].join(NL);
-  await send(chatId, text, kb(a));
+  const first = await send(chatId, text, a.channel ? { disable_notification: true } : kb(a));
   if (my) await db.from("app_settings").upsert({ key: "map_view", value: kind }); // the admin's EA now shows this kind's map
-  if (c.length < 20) return;
+  if (c.length < 20) return first?.result?.message_id ?? null;
   const svg = mapChartSvg(c, [...dz, ...sz], [...up, ...dn], price, `${kind.toUpperCase()} ZONE MAPPING XAUUSD`, `${MTF(k.m)} · zones ${k.z.map(MTF).join("/")} · SNR ${[...new Set([...up, ...dn].map((l) => MTF(l.tf)))].join("/") || "none nearby"} · waiting for a setup`);
   const fontBuffers = await resvgFonts();
   const png = new Resvg(svg, { font: { fontBuffers, defaultFontFamily: "DejaVu Sans", loadSystemFonts: false }, fitTo: { mode: "width", value: 1280 } }).render().asPng();
   const fd = new FormData();
-  fd.append("chat_id", String(chatId)); fd.append("caption", `🗺 ${kind} zone mapping`);
+  fd.append("chat_id", String(chatId)); fd.append("caption", `🗺 ${kind} zone mapping`); if (a.channel) fd.append("disable_notification", "true");
   await guardForm(fd, chatId);
   fd.append("photo", new Blob([png], { type: "image/png" }), "map.png");
-  await fetch(`https://api.telegram.org/bot${TOKEN}/sendPhoto`, { method: "POST", body: fd }).catch(() => null);
+  await tgUpload("sendPhoto", fd);
+  return first?.result?.message_id ?? null;
 }
 
 /* ---------- chart patterns (admin, 16 Dec 2026): found on M15 / H1 / H4, drawn on the chart and named. Information only, NOT a signal ---------- */
@@ -4850,7 +5068,7 @@ async function sendPattern(chats, c, q, tf, G, sent) {
     fd.append("chat_id", String(id)); fd.append("caption", caption); fd.append("parse_mode", "HTML");
     await guardForm(fd, id);
     fd.append("photo", new Blob([png], { type: "image/png" }), "pattern.png");
-    const r = await (await fetch(`https://api.telegram.org/bot${TOKEN}/sendPhoto`, { method: "POST", body: fd })).json().catch(() => ({}));
+    const r = await tgUpload("sendPhoto", fd);
     if (!r.ok) await send(id, caption);
   }
 }
@@ -4894,7 +5112,8 @@ async function cmdPattern(chatId, opt) {
 
 /* ---------- broadcasts (new signal, Hit TP/SL, daily reminders) ---------- */
 async function audience(kind, trial = false) {
-  const { data } = await db.from("telegram_users").select("*");
+  const { data } = await db.from("telegram_users").select("*"), c = trial ? null : await chanLive();
+  if (c) return [c.id, ...(data ?? []).filter((u) => u.is_admin).map((u) => u.chat_id)]; // the channel instead of every member's chat
   return (data ?? []).filter((u) => u.is_admin || (!trial && planOf(u).tier)).map((u) => u.chat_id);
 }
 async function broadcast(chats, text) {
@@ -4910,8 +5129,16 @@ async function onDbEvent(ev) {
     if (ev.op === "INSERT" && s.status === "running") {
       const sig = { id: ev.record.id, ...s };
       const title = s.kind === "SOP" ? `📢 PR SOP ${s.wait ? "· WAIT (EA waits)" : "· ENTRY NOW"}` : s.test ? "🧪 EA TEST (not a real setup)" : s.setup === "SNR" && s.trial ? `📢 SNR BREAKOUT ${(swingType(s)?.[0] ?? s.kind).toUpperCase()} (admin only)` : s.setup === "REJ" && s.trial ? `📢 SNR REJECTION ${(swingType(s)?.[0] ?? s.kind).toUpperCase()} (admin only)` : s.news === "ai" ? "📰 AI NEWS SIGNAL" + (s.trial ? " (admin only)" : "") : s.news === "after" ? "📰 NEWS BREAKOUT" + (s.trial ? " (admin only)" : "") : s.nine && s.trial ? "📢 9:59 AM SETUP (admin only)" : s.setup === "BRK8" ? "📢 8 AM BREAK + RETEST (admin only)" : s.setup === "KING" ? "📢 ZONE KING (admin only)" : s.setup === "MOM" && s.trial ? `📢 ${isFx(s.sym) ? s.sym : s.sym.slice(0, 3)} MOMENTUM ${s.kind.toUpperCase()} (admin only)` : s.setup === "STR" && s.trial ? "📢 STRONG SWING (admin only)" : s.setup === "QM" && s.trial ? "📢 QM REVERSAL (admin only)" : s.setup === "CONT" && s.trial ? "📢 CONTINUATION (admin only)" : s.setup === "PAT" && s.trial ? `📢 CHART PATTERN ${s.kind.toUpperCase()} (admin only)` : s.trial ? `📢 ${s.kind.toUpperCase()} (admin only)` : s.nine ? "🕘 9:59 AM SETUP" : s.news === "pre" ? "📰 NEWS SIGNAL" : s.news === "recovery" ? "🔁 RECOVERY SETUP (after news spike)" : kindOf(s.kind).fresh + (setupOf(s) ? " · " + setupOf(s).replace("&amp;", "&") : "") + (BETA.length && s.beta ? " 🧪 BETA" : "");
-      for (const c of chats) { await sendLive(c, sig, title); await new Promise((r) => setTimeout(r, 60)); }
-      await sendChart(chats, sig).catch((e) => console.error("signal chart failed", e));
+      let lost = false;
+      for (const c of chats) { const r = await sendLive(c, sig, title); if (!r?.ok && isChan(c)) lost = true; await new Promise((r) => setTimeout(r, 60)); }
+      if (lost) { // the channel didn't take it: the members get it in the bot, a signal must not disappear
+        CHR.at = 0; console.error("signal not posted in the channel");
+        const { data } = await db.from("telegram_users").select("*"), mem = (data ?? []).filter((u) => !u.is_admin && planOf(u).tier).map((u) => u.chat_id);
+        for (const c of mem) { await sendLive(c, sig, title); await new Promise((r) => setTimeout(r, 60)); }
+        chats.push(...mem);
+      }
+      await sendChart(chats.filter((c) => !lost || !isChan(c)), sig).catch((e) => console.error("signal chart failed", e));
+      if (!lost && !s.trial && chats.some(isChan)) await chanRemind(CH.v).catch((e) => console.error("channel reminder failed", e));
       return;
     }
     const label = `${s.dir > 0 ? "BUY" : "SELL"}${s.order === "limit" ? " LIMIT" : ""} <b>${esc(s.sym)}</b>`;
@@ -4969,11 +5196,12 @@ async function onDbEvent(ev) {
     const { data } = await db.from("telegram_users").select("*").not("tier", "is", null);
     const soon = addDays(today(), 3), yesterday = addDays(today(), -1);
     const admins = (await db.from("telegram_users").select("chat_id").eq("is_admin", true)).data ?? [];
-    const expiring = [];
+    const expiring = [], ch = await chanLive();
+    await chanDaily().catch((e) => console.error("channel check failed", e));
     for (const u of data ?? []) {
       const renew = { reply_markup: { inline_keyboard: [[{ text: "💳 Renew now", callback_data: "plans" }]] } };
       if (u.plan_end === soon) { await send(u.chat_id, `⏰ Your <b>${esc(u.tier)}</b> plan ends on <b>${u.plan_end}</b>. Renew to keep receiving signals.`, renew); expiring.push(u); }
-      if (u.plan_end === yesterday) await send(u.chat_id, `Your <b>${esc(u.tier)}</b> plan has ended. Tap below to renew.`, renew);
+      if (u.plan_end === yesterday) await send(u.chat_id, `Your <b>${esc(u.tier)}</b> plan has ended. Tap below to renew.${ch ? "\n\nAccess to the signal channel is closed until you renew." : ""}`, renew);
     }
     if (expiring.length) for (const ad of admins) await send(ad.chat_id, `⏰ Plans ending in 3 days:\n${expiring.map((u) => `${esc(nameOf(u))} · ${esc(u.tier)} · <code>${u.chat_id}</code>`).join("\n")}`);
   }
@@ -5027,7 +5255,7 @@ async function sendSession(chats, s, text) {
         for (const [k, v] of Object.entries({ chat_id: String(c), ...extra })) fd.append(k, v);
         await guardForm(fd, c);
         fd.append("photo", new File([file], `meego-session-${s.id}.jpg`, { type: "image/jpeg" }));
-        r = await fetch(`https://api.telegram.org/bot${TOKEN}/sendPhoto`, { method: "POST", body: fd }).then((x) => x.json()).catch(() => ({ ok: false }));
+        r = await tgUpload("sendPhoto", fd);
         const got = r.result?.photo?.at(-1)?.file_id;
         if (r.ok && got && got !== id) { id = got; await db.from("app_settings").upsert({ key, value: id }); }
       }
@@ -5161,7 +5389,13 @@ function guideLang(text, code) {
   return /^ms\b/i.test(code || "") ? "ms" : "en";
 }
 const guideKeys = (lang) => ({ reply_markup: { inline_keyboard: [[lang === "ms" ? { text: "🇬🇧 English", callback_data: "gd|en" } : { text: "🇲🇾 Bahasa Melayu", callback_data: "gd|ms" }]] } });
-const sendGuide = (chatId, lang) => send(chatId, GUIDE[lang], guideKeys(lang));
+// With the signal channel ON, steps 1 and 3 are about the channel
+const GUIDE_CH = {
+  ms: [["Tekan 👤 My plan, pastikan plan aktif. Hidupkan notification bot ni.", "Tekan 👤 My plan, pastikan plan aktif, dan join signal channel. Hidupkan notification channel tu."], ["Signal masuk sendiri. Tiada signal", "Signal keluar dalam channel private. Tiada signal"]],
+  en: [["Tap 👤 My plan and check that your plan is active. Turn on notifications for this bot.", "Tap 👤 My plan, check that your plan is active, and join the signal channel. Turn on notifications for the channel."], ["Signals come by themselves. No signal", "Signals are posted in the private channel. No signal"]],
+};
+const guideText = async (lang) => ((await chanLive()) ? GUIDE_CH[lang].reduce((t, [x, y]) => t.replace(x, y), GUIDE[lang]) : GUIDE[lang]);
+const sendGuide = async (chatId, lang) => send(chatId, await guideText(lang), guideKeys(lang));
 
 const CHAT_PROMPT = `You are the MEEGO AI assistant inside the Telegram bot @MeegoAISignalBot, a paid signal service for gold (XAUUSD), with some BTCUSD, ETHUSD and forex (EURUSD, GBPUSD, USDJPY) signals. You answer members' questions.
 
@@ -5230,12 +5464,13 @@ async function chatContext(a, chatId) {
   const { data } = await db.from("signals").select("id,data").order("updated_at", { ascending: false }).limit(100);
   const list = (data ?? []).map((r) => r.data).filter((s) => s && s.sym && !s.test && canSeeSignal(a, s)), pr = await prices();
   const one = (s) => `${s.kind} ${s.dir > 0 ? "BUY" : "SELL"} ${s.sym} entry ${px(s.entry, s.sym)}, SL ${px(s.sl0 ?? s.sl, s.sym)}, TP ${(s.tps || [s.tp]).map((t) => px(t, s.sym)).join(" / ")}, TPs hit ${s.tpHit || 0}${s.quality ? `, quality ${s.quality}, confidence ${s.conf}%${isTop(s) ? ", TOP SETUP" : ""}` : ""}${s.zq ? `, zone ${s.zq}` : ""}`;
+  const hide = !a.admin && !!(await chanLive()); // with the signal channel ON the prices of a running signal are only in the channel
   const run = list.filter((s) => s.status === "running").slice(0, 5), done = list.filter((s) => s.status !== "running" && s.closedAt).sort((x, y) => y.closedAt - x.closedAt).slice(0, 5);
   return [
     `MEMBER DATA (now: ${new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 16).replace("T", " ")} Malaysia time)`,
     a.admin ? "This is the admin (owner). Admin commands: /admin." : `Plan: ${a.tier}, ends ${a.end || "no end date"}. MEEGO ID: ${chatId}.`,
     `PRICES: ${TIERS.map((t) => `${t} RM${pr[t].rm} / ${pr[t].days} days`).join(", ")}`,
-    `Running signals: ${run.length ? "\n" + run.map((s) => `- ${one(s)}, sent ${myDay(s.time)} ${myTime(s.time)}`).join("\n") : "none"}`,
+    `Running signals: ${run.length ? "\n" + run.map((s) => `- ${hide ? `${s.kind} ${s.sym} (entry, SL and TP are only in the private channel)` : one(s)}, sent ${myDay(s.time)} ${myTime(s.time)}`).join("\n") : "none"}`,
     `Last closed signals: ${done.length ? "\n" + done.map((s) => `- ${one(s)}, result ${sigPips(s)} pips, closed ${myDay(s.closedAt)}`).join("\n") : "none"}`,
   ].join("\n");
 }
@@ -5253,7 +5488,8 @@ async function cmdChat(chatId, a, text) {
   const { error } = await save(n + 1, past); // counted before the answer, so many messages at once can't pass the limit
   if (error) { console.error("chat count failed", error); return send(chatId, "The chatbot is busy. Please try again in a minute."); }
   await tg("sendChatAction", { chat_id: chatId, action: "typing" });
-  const status = TRIAL.length ? `Right now the automatic ${trialText} signals are being re-tested and are NOT sent to members (the admin sees them as trial signals). Members get the news signals and the signals the admin posts. Say this honestly when someone asks why there are few signals.` : BETA.length ? "The automatic Scalping, Intraday and Swing signals are sent to all members, but they are in BETA: the rules are new (25 Dec 2026), there are no proven live results yet, and losses are to be expected. Advise a demo account first and small risk. Say this honestly when someone asks how good they are; never promise profit." : "The automatic Scalping, Intraday and Swing signals are sent to all members. Their current rules date from December 2026 (BTCUSD: 25 December 2026, ETHUSD and forex: 26 December 2026) and have few real results so far. Say this honestly when someone asks how reliable they are, and suggest trying them on a demo account first.";
+  const chOn = !a.admin && !!(await chanLive());
+  const status = (chOn ? "SIGNAL CHANNEL: signals, their pictures, TP / SL results, live pips, zone mapping, news messages and session reminders are posted in a private Telegram channel, not in this chat; the ⚡ 📈 ⭐ buttons open them there. To join: 👤 My plan > Open Signal Channel > Request to Join; the bot lets in members with an active plan at once, and takes them out when the plan ends (renew to get back in). Screenshots, forwarding, copying and saving are blocked in the channel. Never write the entry, SL or TP of a running signal here: say that a signal is running and that the details are in the channel.\n- " : "") + (TRIAL.length ? `Right now the automatic ${trialText} signals are being re-tested and are NOT sent to members (the admin sees them as trial signals). Members get the news signals and the signals the admin posts. Say this honestly when someone asks why there are few signals.` : BETA.length ? "The automatic Scalping, Intraday and Swing signals are sent to all members, but they are in BETA: the rules are new (25 Dec 2026), there are no proven live results yet, and losses are to be expected. Advise a demo account first and small risk. Say this honestly when someone asks how good they are; never promise profit." : "The automatic Scalping, Intraday and Swing signals are sent to all members. Their current rules date from December 2026 (BTCUSD: 25 December 2026, ETHUSD and forex: 26 December 2026) and have few real results so far. Say this honestly when someone asks how reliable they are, and suggest trying them on a demo account first.");
   let out = "";
   try {
     const res = await anthropic.messages.create({
@@ -5300,7 +5536,7 @@ async function setPage(chatId, msgId, text, rows) {
   return send(chatId, text, extra);
 }
 async function setHome(chatId, msgId) {
-  const cfg = await settings(), pr = await prices(), bank = await bankInfo();
+  const cfg = await settings(), pr = await prices(), bank = await bankInfo(), ch = await chan(true);
   const sw = Object.entries(SWITCHES).map(([k, v]) => ({ text: `${v.name}: ${v.on(cfg) ? "✅ ON" : "⛔ OFF"}`, callback_data: `set|sw|${k}` }));
   return setPage(chatId, msgId, [
     "⚙️ <b>SETTINGS</b>",
@@ -5315,7 +5551,7 @@ async function setHome(chatId, msgId) {
     [{ text: "📲 QR", callback_data: "set|qr" }, { text: "👀 Customer view", callback_data: "set|view" }],
     sw.slice(0, 2), sw.slice(2, 4), sw.slice(4),
     [{ text: "🧾 Payments", callback_data: "set|payments" }, { text: "📊 Members", callback_data: "set|members" }],
-    [{ text: "📣 Announcement", callback_data: "set|ann" }],
+    [{ text: "📣 Announcement", callback_data: "set|ann" }, { text: `📢 Signal channel: ${ch?.on ? "✅ ON" : ch ? "⛔ OFF" : "➕"}`, callback_data: "set|ch|home" }],
   ]);
 }
 async function setBankPage(chatId, msgId) {
@@ -5335,6 +5571,7 @@ async function setQrPage(chatId, msgId, note) {
 async function setTap(chatId, a, msgId, what, val) {
   await clearState(chatId); // a new tap ends whatever the bot was waiting for ("ann send" reads its text before this, see onCallback)
   if (what === "home") return setHome(chatId, msgId);
+  if (what === "ch") return chanTap(chatId, msgId, val);
   if (what === "cancel") return setPage(chatId, msgId, "Cancelled. Nothing was changed.", [SET_BACK]);
   if (what === "prices") {
     const pr = await prices();
@@ -5443,6 +5680,9 @@ async function onMessage(msg) {
     return send(chatId, "👑 You're now the <b>MEEGO admin</b>. Tap <b>➕ Add customer</b> to give someone a plan.", { reply_markup: ADMIN_MENU });
   }
 
+  // Admin: the channel for the signals (⚙️ Settings → 📢 Signal channel → ➕)
+  if (a.admin && msg.chat_shared) return chanPicked(chatId, msg.chat_shared);
+  if (a.admin && text === "✖ Batal") return send(chatId, "Dibatalkan.", { reply_markup: ADMIN_MENU });
   // Admin: a new EA file sent to the bot (MEEGO_AI_EA.ex5 or .mq5). Kept for the admin only, unless the caption says "all".
   if (a.admin && /^MEEGO_AI_EA\.(ex5|mq5)$/i.test(String(msg.document?.file_name || ""))) return saveEaFile(chatId, msg);
   // Admin: button flows (no typing commands)
@@ -5484,6 +5724,9 @@ async function onMessage(msg) {
 
   if (t.startsWith("/start")) {
     if (a.admin) return welcome(chatId, "👑 Welcome back, admin. Tap <b>➕ Add customer</b> to give someone a plan, or send /admin for everything else.", { reply_markup: ADMIN_MENU });
+    const nw = t.match(/^\/start news(?:-(\d+))?$/); // a news button in the channel
+    if (nw && a.tier) return nw[1] && nhKeys[nw[1]] ? nhPage(chatId, null, nhKeys[nw[1]], 0) : nhHome(chatId, null);
+    if (a.tier) { const ch = await chanLive(); if (ch && !(await chanInside(ch, chatId))) await chanInvite(chatId, ch); }
     if (a.tier) return welcome(chatId, `Welcome back to <b>MEEGO AI</b>! Your <b>${esc(a.tier)}</b> plan is active${a.end ? ` until <b>${a.end}</b>` : ""}.\n\nUse the buttons below, or send a chart screenshot for an AI scan.`, kb(a));
     return showPlans(chatId, `Your <b>${esc(a.rawTier)}</b> plan has ended.\n\n💳 <b>Renew your plan</b>`);
   }
@@ -5569,7 +5812,7 @@ Deno.serve(async (req) => {
     if (!TOKEN) return new Response("Add the secret TELEGRAM_BOT_TOKEN in Supabase → Edge Functions → Secrets, then reload this page.", { status: 500 });
     if (!cfg.telegram_url || !secret) return new Response("Run supabase/telegram.sql in the SQL Editor first, then reload this page.", { status: 500 });
     const me = await tg("getMe", {});
-    const hook = await tg("setWebhook", { url: cfg.telegram_url, secret_token: secret, allowed_updates: ["message", "callback_query"], drop_pending_updates: true });
+    const hook = await hookUp(cfg, { drop_pending_updates: true });
     await tg("setMyCommands", { commands: [
       { command: "start", description: "Start here" },
       { command: "guide", description: "How to use the bot" },
@@ -5598,6 +5841,7 @@ Deno.serve(async (req) => {
   if (req.headers.get("x-telegram-bot-api-secret-token") !== secret) return new Response("forbidden", { status: 403 });
   const update = await req.json().catch(() => null);
   if (update?.message) EdgeRuntime.waitUntil(onMessage(update.message).catch((e) => console.error("message failed", e)));
+  if (update?.chat_join_request) EdgeRuntime.waitUntil(onJoin(update.chat_join_request).catch((e) => console.error("join request failed", e)));
   if (update?.callback_query) EdgeRuntime.waitUntil(onCallback(update.callback_query).catch((e) => console.error("button failed", e)));
   return new Response("ok");
 });
