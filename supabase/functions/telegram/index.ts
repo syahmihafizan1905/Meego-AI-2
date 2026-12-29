@@ -3012,7 +3012,7 @@ async function dbdScan(sym, G, all) {
 // About 1,000 rules were tried for each session, so expect less: rules picked on the past only made +0.04 to +0.11R a trade, TP1 51%. Sessions with a gold signal
 // Mar - Dec 2026: 45% -> 57% (Asia 51 -> 66, London 35 -> 45, US 50 -> 62), 129 added signals TP1 54% +22.8R, about 13 a month. Not added because it loses: an entry in every session without a setup (1772 trades -115R),
 // Asia following the first 2 hours (249 trades +2R), London EMA 20.
-const SST = { bars: 24, min: 30, max: 300, life: 24, fake: { away: 0.6, sl: 0.7 }, pull: { sl: 1.5 }, fail: { box: 2, back: 6 }, brk: { box: 8, bars: 20 }, buf: 0.15, lo: 0.4, hi: 2, slip: 0.5 };
+const SST = { bars: 24, min: 30, max: 300, life: 24, fake: { away: 0.6, sl: 0.7 }, pull: { sl: 1.5 }, fail: { box: 2, back: 6 }, brk: { box: 8, bars: 20 }, buf: 0.15, lo: 0.4, hi: 2, slip: 0.5, need: 90 };
 const SST_WAY = { fake: "Fake Move", pull: "Trend Pullback", fail: "Fake Breakout", brk: "Range Breakout" };
 const sesName = (s) => ({ asia: "Asia", london: "London", us: "US" }[s.ses] || "Gold") + " Session";
 // The session of the moment t with its opening and closing time, or null. Asia ends when London opens, London when New York opens, the US session at 17:00 in New York.
@@ -3027,7 +3027,7 @@ function sstTrend(c, ms) {
 }
 // C = finished M15 candles, H / F / D = H1, H4 (gold session) and D1. Returns the setup when the session's first one is the last finished candle, else null.
 function sesSetup(C, H, F, D) {
-  const i1 = C.length - 1, S = i1 > 220 && H.length > 80 ? sstNow(C[i1].t) : null, a = S ? C.findIndex((x) => x.t >= S.open) : -1;
+  const i1 = C.length - 1, S = i1 >= SST.need && H.length > 80 ? sstNow(C[i1].t) : null, a = S ? C.findIndex((x) => x.t >= S.open) : -1;
   if (a < 0 || C[a].t > S.open + 900000 || i1 - a > SST.bars || C[i1].t + 45 * 60000 > S.end) return null; // not in the last half hour of the session
   const t1 = sstTrend(H, 3600000), t4 = sstTrend(F, 4 * 3600000), td = sstTrend(D, 24 * 3600000), body = (x) => Math.abs(x.c - x.o) >= 0.5 * (x.h - x.l);
   const cl = C.map((x) => x.c), e50 = ema(cl, 50), e200 = ema(cl, 200), o = C[a].o, found = [];
@@ -3055,12 +3055,18 @@ function sesSetup(C, H, F, D) {
   const q = found.filter((f) => f.r * 10 >= SST.min && f.r * 10 <= SST.max).sort((p, r) => p.i - r.i)[0];
   return q && q.i === i1 ? { ...q, ses: S.id, open: S.open, bt: C[i1].t, entry: C[i1].c, sl: C[i1].c - q.dir * q.r } : null; // an older one is too late, and only the first one counts
 }
+// D1 candles for the trend: from the H1 candles (own), with Twelve Data's daily candles (big) before them. Twelve Data sends weekend candles too, so its 2000 H1 candles only
+// make 58 trading days, and an EMA 50 needs 60 and more. The first own day is only a part of a day, so it is left out.
+function sstDays(own, big) {
+  const o = own.slice(1);
+  return o.length ? big.filter((x) => x.t < o[0].t).concat(o) : big;
+}
 async function sesScan(sym, G, all) {
   const C = G(15), S = C && C.length ? sstNow(C[C.length - 1].t) : null;
   if (!S) return;
   const gold = all.filter((s) => s.sym === sym && !s.test && !s.trial && s.kind !== "Swing");
   if (gold.some((s) => s.time >= S.open)) return; // this session already has its signal
-  const q = sesSetup(C, G(60) || [], G("H4S") || [], G(1440) || []);
+  const q = sesSetup(C, G(60) || [], G("H4S") || [], sstDays(G(1440) || [], (await patternBig())[1440] || []));
   if (!q || gold.some((s) => s.status === "running" && s.dir === -q.dir)) return;
   const s = { dir: q.dir, entry: q.entry, sl: q.sl }, d = digits(sym), r = (v) => Number(v.toFixed(d));
   if (!(await reprice(s, sym, SST.slip))) return; // the candle is read about 5 minutes after it closed
