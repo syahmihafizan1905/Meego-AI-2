@@ -428,7 +428,7 @@ function resultLine(s) {
 // Entry zone: from the entry toward the SL (a better price), at most 40 pips and never more than 30% of the risk
 const ZONE_PIPS = 40;
 function entryZone(s) {
-  if (Array.isArray(s.zone) && s.zone.length === 2 && !s.mss) { // S&D model: the SL can be inside the zone, so the zone is not the entry range
+  if (Array.isArray(s.zone) && s.zone.length === 2 && !s.mss && !isTop(s)) { // S&D model: the SL can be inside the zone, so the zone is not the entry range
     const lo = Math.min(s.zone[0], s.entry), hi = Math.max(s.zone[1], s.entry);
     return `Entry zone: <code>${px(lo, s.sym)}</code> – <code>${px(hi, s.sym)}</code> (${pipsBetween(hi, lo, s.sym)} pips)`;
   }
@@ -478,7 +478,16 @@ const rateLines = (s) => (s.conf ? [`🤖 AI Confidence: <b>${s.conf}%</b> (chan
 // ⭐ TOP SETUP (admin, 28 Dec 2026): Quality A / A+ and AI Confidence 50%+; for Swing the confidence told nothing, so only the quality counts. A label only,
 // every signal still goes out. Replay of the live rules, 1261 gold trades: TOP 385 trades TP1 49% +104.8R, the other 876 trades 37% -70.7R; on M3-H1 trades
 // older than the RATE table (A / A+ and 50%+) 215 trades 48% +45.7R. News, coins and forex have no rating, so never this label. plain = levels of a pattern that is no signal.
-const isTop = (s) => !!s.conf && !s.test && !s.plain && /^A/.test(s.quality || "") && (s.kind === "Swing" || s.conf >= 50);
+// Since 30 Dec 2026 (admin: "aku paling penting top setup aku tknak floating lebih dari 60pips") a TOP SETUP is never more than 60 pips from its SL, and Swing (SL 200-400 pips) has no TOP label.
+// When the SL is further away the setup is held back (topWaits): it goes out when an M5 candle has closed within 60 pips of the SL, with the same SL and TPs, at the live price. It is dropped
+// when the SL or TP1 is reached first or its time is up. Replay Oct 2022 - Dec 2026, TOP without Swing, 3 pips spread, same risk per trade: at once 383 trades TP1 57% +121.1R +13017 pips,
+// 43% of them floated over 60 pips (worst 276); with this rule 236 trades TP1 42% +164.5R +6194 pips, worst 60. Sending only those with a small SL, or cutting the SL to 60, was worse.
+// max / min: pips between the entry and the SL (3 pips of spread come on top). conf: the held ones reached TP1 in 36% where the label said 56% (121 trades), because TP1 is 2-4x the risk away;
+// move: how far price went before the SL, in risks (half of them, 1 in 4).
+const TOP60 = { max: 57, min: 12, conf: 20, move: [1, 3.6], keep: 30 };
+const topGrade = (s) => !!s.conf && !s.test && !s.plain && isGold(s.sym) && s.kind !== "Swing" && /^A/.test(s.quality || "") && s.conf >= 50;
+const topRisk = (s, price = s.entry) => ((price - (s.sl0 ?? s.sl)) * s.dir) / pip(s.sym);
+const isTop = (s) => !s.test && !s.plain && (!!s.top || (topGrade(s) && topRisk(s) <= TOP60.max));
 // The admin's four Swing types (25 Dec 2026), by the distance to the last target
 const SWING_TYPES = [["Short Swing", 400, "up to 400 pips"], ["Medium Swing", 800, "400-800 pips"], ["Strong Swing", 1500, "800-1,500 pips"], ["Major Trend Swing", Infinity, "1,500+ pips"]];
 const swingType = (s) => (s.kind === "Swing" && s.tps && /^XAU/.test(s.sym) ? SWING_TYPES.find((x) => pipsBetween(s.tps[s.tps.length - 1], s.entry, s.sym) <= x[1]) : null);
@@ -3168,13 +3177,14 @@ async function cqScan(sym, G, all, setup) {
     if ((s.sl - s.entry) * s.dir >= 0 || rp < CQ.min || rp > CQ.max) continue;
     for (const f of ["entry", "sl"]) s[f] = Number(s[f].toFixed(d));
     const lv = Number(q.lvl.toFixed(d)), cont = setup === "CONT"; // both enter at market after the confirmation candle
-    await db.from("signals").insert({ id: crypto.randomUUID(), data: {
+    const sig = {
       kind: "Intraday", sym, ...s, ...tpPlan(sym, s.dir, s.entry, s.sl, CQ_TP), ...rateSetup(G, s, setup, "Intraday", CQ.tf), zkey: q.key, level: lv,
       order: "instant", life: CQ.life, setup, ...autoTag("Intraday"), auto: true, ...(cont ? { bt: q.bt, rt: q.rt, first: first.id ?? null } : {}),
       note: cont
         ? `🤖 MEEGO AI · Continuation M15 · ${s.dir > 0 ? "uptrend" : "downtrend"} · retest of ${lv}`
         : `🤖 MEEGO AI · QM Reversal M15 · retest of ${lv}`,
-      status: "running", time: Date.now(), src: srcNow(), closedAt: null } });
+      status: "running", time: Date.now(), src: srcNow(), closedAt: null };
+    if (!(await holdTop(all, sig))) await db.from("signals").insert({ id: crypto.randomUUID(), data: sig });
     return;
   }
 }
@@ -3363,7 +3373,7 @@ function sstDays(own, big) {
 async function sesScan(sym, G, all) {
   const C = G(15), S = C && C.length ? sstNow(C[C.length - 1].t) : null;
   if (!S) return;
-  const gold = all.filter((s) => s.sym === sym && !s.test && !s.trial && s.kind !== "Swing");
+  const gold = all.filter((s) => s.sym === sym && !s.test && !s.trial && !s.waiting && s.kind !== "Swing"); // a TOP SETUP that is held back was not sent: the session still needs its setup
   if (gold.some((s) => s.time >= S.open)) return; // this session already has its signal
   const q = sesSetup(C, G(60) || [], G("H4S") || [], sstDays(G(1440) || [], (await patternBig())[1440] || []));
   if (!q || gold.some((s) => s.status === "running" && s.dir === -q.dir)) return;
@@ -3419,11 +3429,60 @@ async function savedCandles(sym, interval) {
   if (!Array.isArray(list) || Date.now() - new Date(data.fetched_at).getTime() > 20 * 60000) return candles(sym, interval);
   return /^XAU/.test(sym) ? list.filter((x) => goldOpen(x.t)) : list;
 }
+/* ---------- TOP SETUP with a far SL: wait for a better price (see TOP60) ---------- */
+// The held setups are in app_settings "top_wait", not in the signals table: nothing is sent for them. For the scan they count like signals of their setup (waiting: true), as in the replay.
+async function topList() { // this row only: it is read at every scan
+  const get = () => db.from("app_settings").select("value").eq("key", "top_wait").maybeSingle();
+  let { data, error } = await get();
+  if (error) ({ data, error } = await get());
+  if (error) throw new Error("top setup list not read: " + (error.message ?? error)); // never go on with an empty list: saving it would lose the held setups
+  try { const l = JSON.parse(data?.value || "[]"); return Array.isArray(l) ? l : []; } catch (_) { return []; }
+}
+async function topSave(list) {
+  const keep = list.filter((w) => w.status === "running" || Date.now() - w.closedAt < TOP60.keep * 86400000) // a finished one only as a reminder that this setup was used
+    .map((w) => (w.status === "running" ? w : { kind: w.kind, sym: w.sym, setup: w.setup, zkey: w.zkey, dir: w.dir, auto: true, waiting: true, status: w.status, why: w.why, time: w.time, closedAt: w.closedAt }));
+  const { error } = (await db.from("app_settings").upsert({ key: "top_wait", value: JSON.stringify(keep) })) ?? {};
+  if (error) console.error("top setup list not saved", error);
+}
+const topSame = (a, b) => a.sym === b.sym && a.zkey === b.zkey && (a.setup || "") === (b.setup || "");
+async function holdTop(all, data) { // true = held back, don't send it now
+  if (!topGrade(data) || topRisk(data) <= TOP60.max) return false;
+  const list = await topList();
+  if (list.some((w) => topSame(w, data))) return true;
+  const w = { ...data, time: data.time ?? Date.now(), status: "running", waiting: true };
+  list.push(w); all.push(w);
+  await topSave(list);
+  console.log("TOP SETUP waits for a better price", w.sym, w.setup || "SND", w.dir, w.entry, w.sl);
+  return true;
+}
+// Every scan: is price now close enough to the SL? m5 = finished candles
+async function topWaits(sym, all, m5) {
+  const list = await topList();
+  if (!list.length) return;
+  const run = list.filter((w) => w.sym === sym && w.status === "running"), now = Date.now(), before = JSON.stringify(list);
+  const live = run.length ? await livePrice(sym).catch(() => null) : null;
+  for (const w of run) {
+    const end = (why) => Object.assign(w, { status: "missed", why, closedAt: now });
+    const c = m5.filter((x) => x.t >= Math.floor(w.time / 300000) * 300000), hit = c.find((x) => (w.dir > 0 ? x.l : x.h) * w.dir <= w.sl * w.dir || (w.dir > 0 ? x.h : x.l) * w.dir >= w.tps[0] * w.dir);
+    if (all.some((s) => !s.waiting && topSame(s, w))) { end("sent"); continue; }
+    if (hit) { end((w.dir > 0 ? hit.l : hit.h) * w.dir <= w.sl * w.dir ? "sl" : "tp1"); continue; }
+    if (now - w.time > (w.life ?? AUTO[w.kind].life) * 3600000) { end("time"); continue; }
+    if (!c.length || live === null) continue;
+    const ok = (p) => topRisk(w, p) <= TOP60.max && topRisk(w, p) >= TOP60.min;
+    if (!ok(c[c.length - 1].c) || !ok(live)) continue;
+    const { waiting: _w, ...sig } = w, entry = Number(live.toFixed(digits(sym))), r = topRisk(w, entry), p5 = (k) => Math.round((k * r) / 5) * 5;
+    if (await addSignal(all, { ...sig, entry, top: 1, waited: w.time, entry0: w.entry, conf: Math.max(20, w.conf - TOP60.conf), move: TOP60.move.map(p5), status: "running", time: now, src: srcNow(), closedAt: null })) end("sent"); // not saved: the next scan tries again
+  }
+  for (const w of list) if (!(w.status !== "running" && all.some((s) => !s.waiting && topSame(s, w)))) all.push({ ...w, waiting: true });
+  if (JSON.stringify(list) !== before) await topSave(list);
+}
 // Saves a new signal and lets the setups that are checked after it in this scan know about it (a trial signal never holds back a member's one)
 async function addSignal(all, data) {
+  if (!data.top && (await holdTop(all, data))) return false;
   const { error } = (await db.from("signals").insert({ id: crypto.randomUUID(), data })) ?? {};
   if (error) console.error("signal not saved", error);
   else if (!data.trial) all.push(data);
+  return !error;
 }
 async function autoScan() {
   const cfg = await settings();
@@ -3451,6 +3510,7 @@ async function autoScan() {
     // finished candles only, for the Intraday setups: m1 is cached for up to 3 minutes, so "finished" is judged by its last candle
     const upTo = m1[m1.length - 1].t, up15 = m15.length ? m15[m15.length - 1].t : 0;
     const ix = { m5: group(m1.filter((x) => !/^XAU/.test(sym) || goldOpen(x.t)), 5).filter((x) => x.t + 300000 <= upTo), m15: m15.filter((x) => x.t < up15), m30: group(m15.filter((x) => x.t < up15), 30).filter((x) => x.t + 1800000 <= up15), h1: d.h1 };
+    if (snd) await topWaits(sym, all, ix.m5).catch((e) => console.error("top setup wait failed", e)); // before the setups are looked for: it tells them which ones are held back
     for (const kind of ["Swing", "Intraday", "Scalping"]) {
       if (kind === "Swing" && !SWING_ON) continue;
       if (snd && kind === "Scalping" && !SND_SCALP) continue; // S&D Scalping is off
@@ -3967,6 +4027,12 @@ async function eaPrice(key, q) {
 function zoneStart(x) {
   return x.setup || x.news || !Array.isArray(x.zone) ? 0 : Number((String(x.zkey || "").match(/^Z(\d{13})/) || [])[1] || 0);
 }
+// The zone in which the EA may still enter. TOP SETUP: not beyond the entry, or the trade could float more than 60 pips
+function feedZone(x) {
+  if (!Array.isArray(x.zone) || !isTop(x)) return [x.zone?.[0], x.zone?.[1]];
+  const w = 0.3 * Math.abs(x.entry - (x.sl0 ?? x.sl)), r = (v) => Number(v.toFixed(digits(x.sym)));
+  return x.dir > 0 ? [r(Math.min(x.zone[0], x.entry - w)), x.entry] : [x.entry, r(Math.max(x.zone[1], x.entry + w))];
+}
 async function eaFeed(key, q) {
   const txt = (body, status = 200) => new Response(body, { status, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
   if (!/^[a-f0-9]{32}$/.test(String(key || ""))) return txt("ERR|bad key", 403);
@@ -3983,7 +4049,7 @@ async function eaFeed(key, q) {
   const n = (v) => (Number.isFinite(Number(v)) ? String(Number(v)) : "0");
   const rows = (data ?? []).map((r) => ({ id: r.id, ...r.data })).filter((x) => x && x.sym && (x.status === "running" || (x.closedAt || x.time) >= since) && canSeeSignal(a, x) && (isGold(x.sym) || (q?.get("x") === "1" && (isFx(x.sym) || BTC.syms.includes(x.sym))))); // forex and coins only for an EA that asks for them (1.46+, switched on in its Inputs)
   const lines = rows.map((x) => ["S", x.id, x.kind, x.news || "", x.sym, x.dir, x.order || "instant", x.status, x.pending ? 1 : 0, n(x.entry), n(x.sl0 ?? x.sl),
-    ...(x.tps ? x.tps.map(n) : [n(x.tp), "0", "0"]), x.tpHit || 0, n(x.sl), Math.round(x.time || 0), x.expire ?? LIMIT.expire, Math.round(x.filled || 0), n(x.zone?.[0]), n(x.zone?.[1]), n(x.life ?? AUTO[x.kind]?.life), x.wait ? 0 : 1, x.setup || "", n(x.level ?? (x.setup === "SNR" && x.zone ? (x.zone[0] + x.zone[1]) / 2 : 0)), Math.round(x.bt || 0), Math.round(x.lvFrom || x.zf || zoneStart(x))].join("|"));
+    ...(x.tps ? x.tps.map(n) : [n(x.tp), "0", "0"]), x.tpHit || 0, n(x.sl), Math.round(x.time || 0), x.expire ?? LIMIT.expire, Math.round(x.filled || 0), ...feedZone(x).map(n), n(x.life ?? AUTO[x.kind]?.life), x.wait ? 0 : 1, x.setup || "", n(x.level ?? (x.setup === "SNR" && x.zone ? (x.zone[0] + x.zone[1]) / 2 : 0)), Math.round(x.bt || 0), Math.round(x.lvFrom || x.zf || zoneStart(x))].join("|"));
   if (feed && q.get("f") === "1") { // is a message with a running gold signal on someone's screen? Then the EA may send its price every few seconds
     const run = rows.filter((x) => x.sym === "XAUUSD" && x.status === "running").map((x) => x.id);
     const { data: lv } = run.length ? await db.from("tg_live").select("signal_id").in("signal_id", run).limit(1) : { data: [] };
@@ -5177,8 +5243,9 @@ async function patternScan(G, all = []) {
   const chats = await audience("Intraday"); // the same picture for customers since 28 Dec 2026
   for (const [c, q, tf] of out) {
     const sig = await patternSignal(all, c, q, tf, G).catch((e) => { console.error("pattern signal failed", e); return null; });
-    await sendPattern(chats, c, q, tf, G, !!sig).catch((e) => console.error("pattern picture failed", e));
-    if (sig) { const time = Date.now(); await db.from("signals").insert({ id: crypto.randomUUID(), data: { ...sig, time } }); all.push({ ...sig, time }); }
+    const held = !!sig && (await holdTop(all, sig)); // a TOP SETUP with a far SL: the picture goes out now, the signal when price is close enough
+    await sendPattern(chats, c, q, tf, G, !!sig && !held).catch((e) => console.error("pattern picture failed", e));
+    if (sig && !held) { const time = Date.now(); await db.from("signals").insert({ id: crypto.randomUUID(), data: { ...sig, time } }); all.push({ ...sig, time }); }
   }
 }
 // /pattern: what is on the chart right now · /pattern on | off: the automatic messages
@@ -5525,7 +5592,7 @@ THE SERVICE
 - __STATUS__
 - Also sent by itself: a reminder with a picture 10 minutes before each session opens (Asia 8:00 AM, London 4:00 PM or 3:00 PM in summer, US 9:00 PM or 8:00 PM in summer, Malaysia time); chart pattern pictures (M3 to W1), only when a pattern is complete (CONFIRMED), never while it is still forming; the picture is information, the signal is a separate message and only on M15 and up, news messages for 🔴 USD news (AI forecast about a day before, plan 1 hour before, signal 2 minutes before, result afterwards, sometimes a breakout signal after the news). With no running setup, the ⚡ 📈 ⭐ buttons show a ZONE MAPPING: the strongest supply and demand zone, resistance on the tip of an A and support on the tip of a V of the closing prices. It is not an entry signal. The AI forecast is new and has very few results yet.
 - Signal messages: Entry, entry zone, TP1, TP2, TP3 and SL. At TP1: close half, secure the profit and set breakeven. The bot then says which: HOLD (SL to entry, momentum is still good, aim for TP2/TP3) or PROTECT (SL to entry +10 pips, momentum is weak), so the rest should close around break-even at worst; after TP2 it goes to TP1. The pips in History are counted with 1/3 closed at each TP, so a member who closes half at TP1 can get a slightly different result. "Running pips" is the profit now, "Floating pips" a loss now.
-- Labels on some signals: AI Confidence = how often similar setups reached TP1 in past data, not a promise. Quality Setup A+ (best) to D comes from the same past data. Expected Move = how far similar trades usually went before the SL. Zone strength STRONGEST / STRONG / WEAK is about the zone only. ⭐ TOP SETUP = Quality A or A+ and AI Confidence 50% or more (Swing: Quality A or A+). In past data these did better than the rest, but about half of them still did not reach TP1, so it is not a promise. Signals without it are normal signals; news, crypto and forex signals have no rating, so they never show it.
+- Labels on some signals: AI Confidence = how often similar setups reached TP1 in past data, not a promise. Quality Setup A+ (best) to D comes from the same past data. Expected Move = how far similar trades usually went before the SL. Zone strength STRONGEST / STRONG / WEAK is about the zone only. ⭐ TOP SETUP (Scalping and Intraday only) = Quality A or A+, AI Confidence 50% or more when the setup was found, and the SL about 60 pips from the entry at most. When the SL is further away the bot holds the setup back and sends it only when price has come close enough to the SL; some never come back and are not sent. On those signals the AI Confidence shows about 30-40%, because TP1 is far away compared with the SL. In past data these did better than the rest, but about half of them still did not reach TP1, so it is not a promise. Signals without it are normal signals; news, crypto and forex signals have no rating, so they never show it.
 - Plans: Basic, Pro and Ultimate have the SAME access; only the number of days and the price differ, see PRICES. Days left are kept when a member renews or changes plan. Renew: 👤 My plan > Renew > choose a plan > choose the payment method; the bot sends that QR and account number; pay the exact amount, send the receipt here, the admin approves. Never give a bank account number yourself.
 - Messages from the bot are protected: members can't forward, copy or save them (Telegram's content protection, so signals stay with members). Please don't share screenshots of them either. To enter a trade, type the prices into MT5 yourself or use the EA. Not protected: the payment QR and account number, the EA file and key, and the MEEGO ID.
 
