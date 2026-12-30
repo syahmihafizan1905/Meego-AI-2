@@ -72,14 +72,16 @@ async function chan(fresh = false) {
 async function chanSave(v) { await db.from("app_settings").upsert({ key: "channel", value: JSON.stringify(v) }); CH = { at: Date.now(), v }; CHR.at = 0; }
 const isChan = (chatId) => !!CH.v?.id && String(chatId) === String(CH.v.id);
 const chanTag = (c) => String(c.id).replace(/^-100/, "");
-// Buttons in the channel: only Refresh works there. A button for the bot becomes a link to the bot; the menu under the typing box doesn't exist in a channel
+// Buttons in the channel: Refresh and the pinned menu (cm|) work there, and every signal has a button that jumps to the menu. A button for the bot becomes a link to the bot; the menu under the typing box doesn't exist in a channel
 async function chanKeys(m) {
   if (!m.inline_keyboard) return undefined;
   const name = await botName(), rows = m.inline_keyboard.map((r) => r.map((b) => {
-    if (b.url || String(b.callback_data).startsWith("lv|")) return b;
+    if (b.url || /^(lv|cm)\|/.test(String(b.callback_data))) return b;
     const [k, x] = String(b.callback_data || "").split("|"), i = nhKeys.indexOf(x);
     return k === "nh" && name ? { text: b.text, url: `https://t.me/${name}?start=news${i >= 0 ? "-" + i : ""}` } : null;
   }).filter(Boolean)).filter((r) => r.length);
+  const live = rows.find((r) => String(r[0].callback_data).startsWith("lv|"));
+  if (live && CH.v?.menu) live.push({ text: "📋 Menu", url: `https://t.me/c/${chanTag(CH.v)}/${CH.v.menu}` });
   return rows.length ? { inline_keyboard: rows } : undefined;
 }
 async function chanWarn(text) {
@@ -167,6 +169,86 @@ async function chanRemind(c) {
 }
 // ⚡ 📈 ⭐ for a member: the signal or the zone mapping is opened in the channel. A new mapping is posted there at most once per gap
 const CH_GAP = { Scalping: 3600000, Intraday: 4 * 3600000, Swing: 12 * 3600000 };
+async function chanMaps() { try { return JSON.parse((await settings()).channel_maps || "{}"); } catch (_) { return {}; } }
+async function chanMapNow(c, kind) { const m = (await chanMaps())[kind]; return m && m.ch === String(c.id) && Date.now() - m.t <= CH_GAP[kind] ? m : null; } // the one that is still fresh
+async function chanMapNew(c, kind) {
+  if (!CH_GAP[kind]) return null;
+  const lock = "chlock_" + kind, now = () => ({ key: lock, value: String(Date.now()) }); // many members can tap at the same moment: only one of them draws it
+  if ((await db.from("app_settings").insert(now())).error) {
+    if (Date.now() - Number((await settings())[lock] ?? 0) < 60000) return null;
+    await db.from("app_settings").upsert(now()); // left behind by a run that was cut off
+  }
+  try { return (await chanMapNow(c, kind)) ?? (await chanMapDraw(c, kind)); } finally { await db.from("app_settings").delete().eq("key", lock); }
+}
+async function chanMapDraw(c, kind) {
+  const id = await sendMap(c.id, { chatId: c.id, admin: false, channel: true }, kind).catch((e) => { console.error("zone mapping for the channel failed", String(e?.message ?? e)); return null; });
+  if (!id) return null;
+  const m = { t: Date.now(), id, ch: String(c.id) }, old = (await chanMaps())[kind];
+  if (old?.ch === m.ch && old.id !== id) await tg("deleteMessage", { chat_id: c.id, message_id: old.id });
+  await db.from("app_settings").upsert({ key: "channel_maps", value: JSON.stringify({ ...(await chanMaps()), [kind]: m }) });
+  return m;
+}
+/* The menu in the channel (admin, 30 Dec 2026: "susah plak customer join channel private tkleh nak tekan ni"). A channel has no menu under the typing box, so it is a pinned
+   message with buttons. ⚡ 📈 ⭐ 🧭 📰 📊 answer in a pop-up that only the member who tapped sees (Telegram allows 200 characters), without prices. The rest needs typing or a file, so it opens the bot. */
+const CH_MENU = "📋 <b>MEEGO AI MENU</b>\n\nTap a button. The answer pops up on your screen, only you can see it.\n\n🖼 Chart Scanner, 💬 Ask, 👤 My plan and 🤖 MT5 EA open in the bot chat.";
+async function chanMenu(c) { // posts a new one, pins it and removes the old one. Returns the channel with the new menu, or null
+  const b = (text, x) => ({ text, callback_data: "cm|" + x }), name = await botName(), u = (text, x) => ({ text, url: `https://t.me/${name}?start=${x}` });
+  const r = await send(c.id, CH_MENU, { disable_notification: true, reply_markup: { inline_keyboard: [
+    [b("⚡ Scalping", "Scalping"), b("📈 Intraday", "Intraday"), b("⭐ Swing", "Swing")],
+    [b("🧭 Direction", "dir"), b("📰 News", "news"), b("📊 History", "hist")],
+    [u("🖼 Chart Scanner", "scanner"), u("💬 Ask MEEGO AI", "ask")],
+    [u("👤 My plan", "plan"), u("🤖 MT5 EA", "ea")],
+  ] } });
+  if (!r.ok) return null;
+  const pin = await tg("pinChatMessage", { chat_id: c.id, message_id: r.result.message_id, disable_notification: true });
+  if (c.menu) await tg("deleteMessage", { chat_id: c.id, message_id: c.menu });
+  const v = { ...c, menu: r.result.message_id, pin: !!pin.ok };
+  await chanSave(v);
+  return v;
+}
+const popText = (lines) => { const l = [...lines]; while (l.join("\n").length > 200) l.pop(); return l.join("\n").trim(); };
+const whenTxt = (t) => (myDay(t) === myDay(Date.now()) ? "" : myDay(t, { weekday: "short", day: "numeric", month: "short" }) + ", ") + myTime(t);
+let CHDIR = { at: 0, text: "", run: null };
+async function chanDirection() { // read at most once a minute, whoever taps
+  if (Date.now() - CHDIR.at < 60000) return CHDIR.text;
+  CHDIR.run ??= Promise.all(["XAUUSD", ...BTC.syms, ...FXM.syms].map((p) => pairDirection(p).catch(() => ({ p, tf: {}, bias: null })))).then((rows) => {
+    const dot = (v) => (v === 1 ? "🟢" : v === -1 ? "🔴" : v === 0 ? "⚪" : "▫️"), [g, ...o] = rows;
+    const text = popText(["🧭 MARKET DIRECTION", "", `${dot(g.bias)} XAUUSD`, ["M5", "M15", "H1", "H4"].map((k) => `${k} ${dot(g.tf[k])}`).join("  "), "", ...[o.slice(0, 2), o.slice(2)].map((l) => l.map((r) => `${dot(r.bias)} ${r.p}`).join("  ")), "", "🟢 up · 🔴 down · ⚪ sideways"]);
+    CHDIR = { at: Date.now(), text, run: null };
+    return text;
+  }).catch((e) => { CHDIR.run = null; throw e; });
+  return Promise.race([CHDIR.run, new Promise((r) => setTimeout(() => r(null), 9000))]); // a pop-up has to come within seconds
+}
+async function chanMenuTap(q, c, what) {
+  const say = (...lines) => tg("answerCallbackQuery", { callback_query_id: q.id, text: popText(lines), show_alert: true });
+  if (CH_GAP[what]) {
+    const head = kindOf(what).title.split(" ")[0] + " " + what.toUpperCase(), run = (await signalsOf(what)).filter((s) => s.status === "running" && !s.trial && !s.test).sort((x, y) => y.time - x.time).slice(0, 3);
+    if (run.length) {
+      const { data } = await db.from("tg_live").select("*").eq("chat_id", c.id).in("signal_id", run.map((s) => s.id));
+      const at = (s) => Math.max(0, ...(data ?? []).filter((r) => r.signal_id === s.id).map((r) => new Date(r.created_at).getTime())) || s.time;
+      return say(head, "", "Running now:", ...run.map((s) => `${s.dir > 0 ? "🟢 BUY" : "🔴 SELL"} ${s.sym} · posted ${whenTxt(at(s))}`), "", "Scroll up to that time to open it.");
+    }
+    const m = await chanMapNow(c, what);
+    if (m) return say(head, "", "No setup right now.", `🗺 Zone mapping: posted ${whenTxt(m.t)}, scroll up.`, "", "A signal is posted here when a setup is complete.");
+    let mp = null; try { mp = JSON.parse((await settings())["map_XAUUSD"] || "null"); } catch (_) { mp = null; }
+    const ready = mp && Date.now() - mp.t <= 30 * 60000;
+    await say(head, "", "No setup right now.", ...(ready ? ["🗺 The zone mapping is being posted below."] : []), "", "A signal is posted here when a setup is complete."); // first: drawing the picture takes a few seconds
+    return ready ? chanMapNew(c, what) : null;
+  }
+  if (what === "dir") { const t = await chanDirection(); return t ? say(t) : say("🧭 Reading the market… Tap again in a few seconds."); }
+  if (what === "news") {
+    const list = (await newsWeek().catch(() => null))?.filter((e) => e.t > Date.now());
+    if (!list) return say("📰 The news calendar is not available right now. Please try again in a few minutes.");
+    const high = list.filter((e) => e.impact === "High"), use = (high.length ? high : list).slice(0, 4);
+    return use.length ? say("📰 NEXT USD NEWS (Malaysia time)", "", ...use.map((e) => `${e.impact === "High" ? "🔴" : "🟠"} ${whenTxt(e.t)} ${e.title}`)) : say("📰 No more important USD news this week. ✅");
+  }
+  if (what === "hist") {
+    const all = []; for (const k of ["Scalping", "Intraday", "Swing"]) all.push(...(await signalsOf(k)).filter((s) => !s.trial && !s.test && isGold(s.sym) && ["tp", "sl", "closed", "be"].includes(s.status)));
+    const ten = all.sort((x, y) => (y.closedAt || y.time) - (x.closedAt || x.time)).slice(0, 10), p = ten.reduce((n, s) => n + sigPips(s), 0);
+    return ten.length ? say(`📊 LAST ${ten.length} GOLD SIGNALS`, "", ten.map((s) => (isWin(s) ? "✅" : sigPips(s) < 0 ? "❌" : "➖")).join(""), `TP1 or better: ${ten.filter(isWin).length} of ${ten.length}`, `Total: ${p > 0 ? "+" : ""}${Math.round(p)} pips`, "", "Newest first. Full list: 📊 History in the bot.") : say("📊 No closed signals yet.");
+  }
+  return tg("answerCallbackQuery", { callback_query_id: q.id });
+}
 async function chanSignal(chatId, c, kind, list) {
   if (!(await chanInside(c, chatId))) return chanInvite(chatId, c);
   const head = `<b>${esc(kindOf(kind).title)}</b>\n`, msg = (id) => `https://t.me/c/${chanTag(c)}/${id}`;
@@ -175,13 +257,7 @@ async function chanSignal(chatId, c, kind, list) {
     const at = (s) => Math.max(0, ...(data ?? []).filter((r) => r.signal_id === s.id).map((r) => Number(r.message_id)));
     return send(chatId, `${head}${list.length === 1 ? "1 setup is" : `${list.length} setups are`} running now. Open ${list.length === 1 ? "it" : "them"} in the private channel.`, { reply_markup: { inline_keyboard: top.map((s, i) => [{ text: `📢 Open signal${top.length > 1 ? " " + (i + 1) : ""}`, url: at(s) ? msg(at(s)) : c.link }]) } });
   }
-  let maps = {}; try { maps = JSON.parse((await settings()).channel_maps || "{}"); } catch (_) { maps = {}; }
-  let m = maps[kind];
-  if (CH_GAP[kind] && (!m || m.ch !== String(c.id) || Date.now() - m.t > CH_GAP[kind])) {
-    const id = await sendMap(c.id, { chatId: c.id, admin: false, channel: true }, kind).catch((e) => { console.error("zone mapping for the channel failed", String(e?.message ?? e)); return null; });
-    m = id ? { t: Date.now(), id, ch: String(c.id) } : null;
-    if (m) await db.from("app_settings").upsert({ key: "channel_maps", value: JSON.stringify({ ...maps, [kind]: m }) });
-  }
+  const m = (await chanMapNow(c, kind)) ?? (await chanMapNew(c, kind));
   return send(chatId, `${head}No setup right now. ${m ? "The zone mapping is in the private channel. " : ""}A signal is posted there as soon as a setup is complete.`, { reply_markup: { inline_keyboard: [[{ text: m ? "🗺 Open zone mapping" : "📢 Open Signal Channel", url: m ? msg(m.id) : c.link }]] } });
 }
 /* the admin's page: ⚙️ Settings → 📢 Signal channel */
@@ -197,11 +273,11 @@ async function chanPage(chatId, msgId, note = "") {
   if (!c) return setPage(chatId, msgId, `${top}Belum sambung. Dalam channel private, screenshot customer jadi kosong.\n\n1. Buat channel <b>Private</b> di Telegram\n2. Edit → Channel Type → ON <b>Restrict Saving Content</b>\n3. Tekan butang bawah dan pilih channel tu`, [[{ text: "➕ Sambung channel", callback_data: "set|ch|pick" }], SET_BACK]);
   const [k, n, { data }] = await Promise.all([chanCheck(c), tg("getChatMemberCount", { chat_id: c.id }), db.from("telegram_users").select("*")]), act = (data ?? []).filter((u) => !u.is_admin && planOf(u).tier).length, y = (v, t) => `${v ? "✅" : "❌"} ${t}`;
   return setPage(chatId, msgId, [`${top}<b>${esc(k.title ?? c.title ?? "Channel")}</b>`, "",
-    ...(k.found ? [y(k.priv, "Channel private"), y(k.safe, "Restrict Saving Content (screenshot kosong)"), y(k.post, "Bot boleh post"), y(k.invite, "Bot boleh bagi customer masuk"), y(k.kick, "Bot boleh keluarkan customer")] : ["❌ Bot tak jumpa channel ni. Tambah bot sebagai admin dalam channel, lepas tu tekan Semak semula."]), "",
+    ...(k.found ? [y(k.priv, "Channel private"), y(k.safe, "Restrict Saving Content (screenshot kosong)"), y(k.post, "Bot boleh post"), y(k.invite, "Bot boleh bagi customer masuk"), y(k.kick, "Bot boleh keluarkan customer"), c.menu ? "✅ Menu butang dalam channel" + (c.pin ? "" : " (belum pin, pin sendiri)") : "📋 Menu butang: belum ada" + (c.on ? ", tekan 📋 di bawah" : " (bot hantar sendiri bila ON)")] : ["❌ Bot tak jumpa channel ni. Tambah bot sebagai admin dalam channel, lepas tu tekan Semak semula."]), "",
     `👥 Dalam channel: <b>${n.ok ? n.result : "?"}</b> · customer aktif: <b>${act}</b>`,
     c.on ? "Status: ✅ <b>ON</b>, signal customer keluar dalam channel" : "Status: ⛔ <b>OFF</b>, signal customer keluar dalam chat bot macam biasa",
     ...(!c.on && !k.ok ? ["", "Betulkan yang ❌ dulu, baru boleh ON."] : [])].join("\n"), [
-    ...(k.post ? [[{ text: "🧪 Hantar mesej ujian", callback_data: "set|ch|test" }]] : []),
+    ...(k.post ? [[{ text: "🧪 Hantar mesej ujian", callback_data: "set|ch|test" }], [{ text: c.menu ? "📋 Hantar menu semula" : "📋 Hantar menu butang", callback_data: "set|ch|menu" }]] : []),
     ...(c.on ? [[{ text: "⛔ Tukar OFF", callback_data: "set|ch|off" }]] : k.ok ? [[{ text: "✅ Tukar ON", callback_data: "set|ch|on" }]] : []),
     [{ text: "🔄 Semak semula", callback_data: "set|ch|home" }, ...(c.on ? [] : [{ text: "🔁 Tukar channel", callback_data: "set|ch|pick" }])], SET_BACK]);
 }
@@ -210,6 +286,7 @@ async function chanTap(chatId, msgId, val) {
   if (val === "pick" && !c?.on) return send(chatId, "Tekan <b>📢 Pilih channel</b> di bawah, lepas tu pilih channel kau. Bot jadi admin channel tu.", { reply_markup: CH_PICK });
   if (!c) return chanPage(chatId, msgId);
   if (val === "test") { const r = await send(c.id, "🧪 <b>TEST</b>\nThis is a test message."); return chanPage(chatId, null, r.ok ? "🧪 Mesej ujian dah dihantar. Cuba screenshot channel tu: sepatutnya kosong." : `⚠️ Mesej ujian gagal: ${esc(r.description || "tiada sambungan")}`); }
+  if (val === "menu") { const v = await chanMenu(c); return chanPage(chatId, v ? msgId : null, !v ? "⚠️ Menu tak dapat dihantar. Cuba lagi sekejap." : v.pin ? "📋 Menu dah dihantar dan dipin dalam channel." : "📋 Menu dah dihantar. Bot tak dapat pin, jadi pin sendiri: tekan lama mesej tu → Pin."); }
   if (val === "on" || val === "yes") {
     if (!(await chanCheck(c)).ok) return chanPage(chatId, msgId);
     const { data } = await db.from("telegram_users").select("*"), mem = (data ?? []).filter((u) => !u.is_admin && planOf(u).tier);
@@ -217,6 +294,7 @@ async function chanTap(chatId, msgId, val) {
     if (c.on) return chanPage(chatId, msgId);
     await hookUp(await settings());
     await chanSave({ ...c, on: true });
+    if (!c.menu) await chanMenu({ ...c, on: true });
     const { data: sigs } = await db.from("signals").select("id,data").order("updated_at", { ascending: false }).limit(100), px0 = {};
     for (const r of (sigs ?? []).filter((r) => r.data?.sym && r.data.status === "running" && !r.data.trial && !r.data.test && !r.data.wait && !r.data.pending).slice(0, 5).reverse()) await sendLive(c.id, { id: r.id, ...r.data }, kindOf(r.data.kind).title, await priceOf(r.data.sym, px0)); // what is running now, so the members can still see it
     let n = 0;
@@ -4040,7 +4118,10 @@ async function cmdCustomers(chatId) {
 }
 const CHLV = new Map(); // Refresh in the channel: when each message was last changed
 async function onCallback(q) {
+  const menu = String(q.data || "").startsWith("cm|");
+  if (menu && (await chan()) && isChan(q.message?.chat?.id)) return chanMenuTap(q, CH.v, String(q.data).slice(3)); // answers with a pop-up
   await tg("answerCallbackQuery", { callback_query_id: q.id });
+  if (menu) return;
   const chatId = q.message?.chat?.id, msgId = q.message?.message_id;
   if (!chatId) return;
   const [kind, x, y, z] = String(q.data || "").split("|"), inChan = !!(await chan()) && isChan(chatId);
@@ -4699,17 +4780,19 @@ async function sendMap(chatId, a, kind) {
     "",
     my ? "Signal keluar sendiri bila harga sampai dan setup lengkap." : "This is not an entry signal. You'll get a message here when a setup is complete.",
   ].join(NL);
-  const first = await send(chatId, text, a.channel ? { disable_notification: true } : kb(a));
+  const alone = a.channel && c.length >= 20; // in the channel the text goes under the picture: one message
+  const first = alone ? null : await send(chatId, text, a.channel ? { disable_notification: true } : kb(a));
   if (my) await db.from("app_settings").upsert({ key: "map_view", value: kind }); // the admin's EA now shows this kind's map
   if (c.length < 20) return first?.result?.message_id ?? null;
   const svg = mapChartSvg(c, [...dz, ...sz], [...up, ...dn], price, `${kind.toUpperCase()} ZONE MAPPING XAUUSD`, `${MTF(k.m)} · zones ${k.z.map(MTF).join("/")} · SNR ${[...new Set([...up, ...dn].map((l) => MTF(l.tf)))].join("/") || "none nearby"} · waiting for a setup`);
   const fontBuffers = await resvgFonts();
   const png = new Resvg(svg, { font: { fontBuffers, defaultFontFamily: "DejaVu Sans", loadSystemFonts: false }, fitTo: { mode: "width", value: 1280 } }).render().asPng();
   const fd = new FormData();
-  fd.append("chat_id", String(chatId)); fd.append("caption", `🗺 ${kind} zone mapping`); if (a.channel) fd.append("disable_notification", "true");
+  fd.append("chat_id", String(chatId)); fd.append("caption", alone ? text : `🗺 ${kind} zone mapping`); if (a.channel) fd.append("disable_notification", "true"); if (alone) fd.append("parse_mode", "HTML");
   await guardForm(fd, chatId);
   fd.append("photo", new Blob([png], { type: "image/png" }), "map.png");
-  await tgUpload("sendPhoto", fd);
+  const pic = await tgUpload("sendPhoto", fd);
+  if (alone) return (pic.ok ? pic : await send(chatId, text, { disable_notification: true })).result?.message_id ?? null;
   return first?.result?.message_id ?? null;
 }
 
@@ -5723,8 +5806,11 @@ async function onMessage(msg) {
   }
 
   if (t.startsWith("/start")) {
+    if (a.admin && /^\/start (scanner|ask|plan|ea)$/.test(t)) return onMessage({ ...msg, text: "/" + t.slice(7) });
     if (a.admin) return welcome(chatId, "👑 Welcome back, admin. Tap <b>➕ Add customer</b> to give someone a plan, or send /admin for everything else.", { reply_markup: ADMIN_MENU });
     const nw = t.match(/^\/start news(?:-(\d+))?$/); // a news button in the channel
+    const go = t.match(/^\/start (scanner|ask|plan|ea)$/); // the other buttons of the channel's menu
+    if (go && a.tier) return onMessage({ ...msg, text: "/" + go[1] });
     if (nw && a.tier) return nw[1] && nhKeys[nw[1]] ? nhPage(chatId, null, nhKeys[nw[1]], 0) : nhHome(chatId, null);
     if (a.tier) { const ch = await chanLive(); if (ch && !(await chanInside(ch, chatId))) await chanInvite(chatId, ch); }
     if (a.tier) return welcome(chatId, `Welcome back to <b>MEEGO AI</b>! Your <b>${esc(a.tier)}</b> plan is active${a.end ? ` until <b>${a.end}</b>` : ""}.\n\nUse the buttons below, or send a chart screenshot for an AI scan.`, kb(a));
